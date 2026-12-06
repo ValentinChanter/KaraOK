@@ -2,13 +2,11 @@ Flask
 Flask-Cors
 audio-separator[gpu]
 whisper-timestamped
-Werkzeug>=2.2,<3.0
+numpy
+torch
 pykakasi
-moviepy
-requests
+moviepy>=2,<3
 yt-dlp
-shazamio
-jiwer
-cutlet
-lyricsgenius
-googletrans==3.1.0a0
+googletrans
+# MoviePy 2.2.1 requires Pillow <12.
+Pillow>=11.3.0,<12.0.0

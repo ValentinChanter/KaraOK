@@ -21,7 +21,7 @@ Audio separation uses deep neural networks with [audio-separator](https://pypi.o
 
 ## Requirements
 
-This app was tested with Node v20.14.0 and Python 3.10.12, with and without Nvidia GPU.
+Requires Node.js 20.9 or later, pnpm 9.3.0, and Python 3.10 or later. The current frontend and renderer checks were run with Node v22.14.0 and Python 3.12.0.
 
 ## Installation
 
@@ -49,10 +49,6 @@ This app was tested with Node v20.14.0 and Python 3.10.12, with and without Nvid
 3. Install node dependencies
 
 	```bash
-	npm install
-	# or
-	yarn
-	# or
 	pnpm install
 	```
 4. (Optional) Create and switch to your virtual environment if needed
@@ -75,10 +71,6 @@ This app was tested with Node v20.14.0 and Python 3.10.12, with and without Nvid
 1. Run the development server. If you created a venv don't forget to activate it
 
 	```bash
-	npm run dev
-	# or
-	yarn dev
-	# or
 	pnpm dev
 	```
 
