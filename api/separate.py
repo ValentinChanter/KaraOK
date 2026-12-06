@@ -102,7 +102,7 @@ def separate_audio(
     with MODEL_INFERENCE_LOCK:
         active_separator = _get_separator(model_filename)
         if progress_callback is None:
-            active_separator.separate(filename)
+            output_paths = active_separator.separate(filename)
         else:
             architecture_modules = [
                 module
@@ -117,16 +117,41 @@ def separate_audio(
                     progress_stack.enter_context(
                         track_tqdm_progress(module, progress_callback)
                     )
-                active_separator.separate(filename)
+                output_paths = active_separator.separate(filename)
 
-    base_model_filename = os.path.splitext(model_filename)[0]
-    vocals_filename = f"{base_filename}_(Vocals)_{base_model_filename}.wav"
+    output_filenames = [os.path.basename(path) for path in output_paths]
+    stem_filenames = {}
+    for stem_name in ('Vocals', 'Instrumental'):
+        matching_filenames = [
+            output_filename
+            for output_filename in output_filenames
+            if f'({stem_name})'.casefold() in output_filename.casefold()
+        ]
+        if len(matching_filenames) != 1:
+            raise RuntimeError(
+                f'Audio separation did not produce exactly one {stem_name} '
+                f'stem. Returned outputs: {output_filenames}'
+            )
+        stem_filenames[stem_name] = matching_filenames[0]
+
+    vocals_filename = stem_filenames['Vocals']
     vocals_filepath = os.path.join(tmp_folder, vocals_filename)
-    inst_filename = f"{base_filename}_(Instrumental)_{base_model_filename}.wav"
+    inst_filename = stem_filenames['Instrumental']
     inst_filepath = os.path.join(tmp_folder, inst_filename)
 
-    if not os.path.exists(inst_filepath):
-        raise RuntimeError('Audio separation failed, file not found')
+    missing_stems = [
+        stem_name
+        for stem_name, filepath in (
+            ('Vocals', vocals_filepath),
+            ('Instrumental', inst_filepath),
+        )
+        if not os.path.isfile(filepath)
+    ]
+    if missing_stems:
+        raise RuntimeError(
+            'Audio separation failed; missing output file(s) for: '
+            + ', '.join(missing_stems)
+        )
 
     audio_time = time.time() - audio_start
     with AudioFileClip(inst_filepath) as separated_audio:
