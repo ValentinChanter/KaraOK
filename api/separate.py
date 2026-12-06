@@ -3,8 +3,8 @@ import time
 import re
 from flask import request, jsonify, Blueprint
 from flask_cors import CORS
+from werkzeug.utils import secure_filename
 
-import librosa
 from audio_separator.separator import Separator
 from moviepy import AudioFileClip
 from api.model_runtime import MODEL_INFERENCE_LOCK
@@ -17,15 +17,32 @@ upload_folder = 'uploads/'
 output_folder = 'output/'
 tmp_folder = os.path.join(output_folder, 'tmp/')
 allowed_extensions = {'mp3', 'wav'}
+_separator = None
+
+
+def _get_separator(model_filename):
+    global _separator
+    if _separator is None:
+        _separator = Separator(
+            output_dir=tmp_folder,
+            output_format="wav"
+        )
+    _separator.load_model(model_filename=model_filename)
+    return _separator
 
 def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in allowed_extensions
 
+def safe_upload_filename(filename):
+    extension = os.path.splitext(filename)[1].lower()
+    stem = secure_filename(os.path.splitext(filename)[0]) or 'audio'
+    return f'{stem}{extension}'
+
 def is_youtube_link(link):
     youtube_regex = (
         r'(https?://)?(www\.)?'
-        '(youtube\.com/watch\?v=|youtu\.be/)'
-        '[^\s]{11}'
+        r'(youtube\.com/watch\?v=|youtu\.be/)'
+        r'[^\s]{11}'
     )
     return re.match(youtube_regex, link) is not None
 
@@ -44,86 +61,85 @@ def get_youtube_video_title(url):
 
     return video_title
 
-def separate_audio(filename):
+def download_audio_from_link(music_link, suffix=""):
+    if not is_youtube_link(music_link):
+        raise ValueError('Error in music link or file in the request')
+
+    title = get_youtube_video_title(music_link)
+    safe_title = re.sub(r'[<>:"/\\|?*#\x00-\x1f]', '_', title or 'audio').strip(' .')
+    if not safe_title:
+        safe_title = 'audio'
+    filename = f"{safe_title}{suffix}.mp3"
+    filepathname = os.path.join(upload_folder, os.path.splitext(filename)[0])
+
+    ydl_opts = {
+        'format': 'mp3/bestaudio/best',
+        'postprocessors': [{
+            'key': 'FFmpegExtractAudio',
+            'preferredcodec': 'mp3',
+        }],
+        'outtmpl': filepathname,
+    }
+
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        ydl.download([music_link])
+
+    return filename
+
+
+def separate_audio(filename, model_filename):
     base_filename = os.path.splitext(filename)[0]
     filename = os.path.join(upload_folder, filename)
-
-    model_filename = request.form.get('model_filename')
-
-    try:
-        audio_start = time.time()
+    audio_start = time.time()
     with MODEL_INFERENCE_LOCK:
         active_separator = _get_separator(model_filename)
         active_separator.separate(filename)
 
-        # Define the output file name based on the chosen model and output format
-        base_model_filename = os.path.splitext(model_filename)[0]
-        vocals_filename = f"{base_filename}_(Vocals)_{base_model_filename}.wav"
-        vocals_filepath = os.path.join(tmp_folder, vocals_filename)
-        inst_filename = f"{base_filename}_(Instrumental)_{base_model_filename}.wav"
-        inst_filepath = os.path.join(tmp_folder, inst_filename)
+    base_model_filename = os.path.splitext(model_filename)[0]
+    vocals_filename = f"{base_filename}_(Vocals)_{base_model_filename}.wav"
+    vocals_filepath = os.path.join(tmp_folder, vocals_filename)
+    inst_filename = f"{base_filename}_(Instrumental)_{base_model_filename}.wav"
+    inst_filepath = os.path.join(tmp_folder, inst_filename)
 
-        # Check if the separated file exists
-        if not os.path.exists(inst_filepath):
-            return jsonify({'error': 'Audio separation failed, file not found'}), 500
-        
-        audio_end = time.time()
-        audio_time = audio_end - audio_start
+    if not os.path.exists(inst_filepath):
+        raise RuntimeError('Audio separation failed, file not found')
 
-        y, sr = librosa.load(inst_filepath)
-        audio_duration = librosa.get_duration(y=y, sr=sr)
+    audio_time = time.time() - audio_start
+    with AudioFileClip(inst_filepath) as separated_audio:
+        audio_duration = separated_audio.duration
 
-        return jsonify({
-            'base_filename': base_filename,
-            'vocals_filename': vocals_filename,
-            'inst_filename': inst_filename,
-            'separation_time': audio_time,
-            'audio_duration': audio_duration
-        }), 200
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
-    
+    return {
+        'base_filename': base_filename,
+        'vocals_filename': vocals_filename,
+        'inst_filename': inst_filename,
+        'separation_time': audio_time,
+        'audio_duration': audio_duration
+    }
+
 @separate.route('/api/separate', methods=['POST'])
 def upload_file():
-    error = False
-    if 'file' in request.files:
-        file = request.files['file']
-        if not(file.filename == ''):
-            if file and allowed_file(file.filename):
-                filepathname = os.path.join(upload_folder, file.filename)
-                file.save(filepathname)
+    model_filename = request.form.get('model_filename')
+    if not model_filename:
+        return jsonify({'error': 'A separation model is required'}), 400
 
-                return separate_audio(file.filename)
-            else:
-                error = True
-        else:
-            error = True
-    elif 'musicLink' in request.form:
-        musicLink = request.form.get('musicLink')
-        if is_youtube_link(musicLink):
-
-            filename = get_youtube_video_title(musicLink)
-            filename = filename.replace("/", "_").replace("\\", "_").replace(":", "_").replace("*", "_").replace("?", "_").replace("\"", "_").replace("<", "_").replace(">", "_").replace("|", "_").replace("#", "_")
-            filepathname = upload_folder + filename
-            filename = filename + ".mp3"
-
-            ydl_opts = {
-                'format': 'mp3/bestaudio/best',
-                'postprocessors': [{  # Extract audio using ffmpeg
-                    'key': 'FFmpegExtractAudio',
-                    'preferredcodec': 'mp3',
-                }],
-                'outtmpl': filepathname,
-            }
-
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                error_code = ydl.download(musicLink)
-
-            return separate_audio(filename)
-        else:
-            error = True
+    uploaded_file = request.files.get('file')
+    music_link = request.form.get('musicLink')
+    if uploaded_file and uploaded_file.filename and allowed_file(uploaded_file.filename):
+        safe_name = safe_upload_filename(uploaded_file.filename)
+        filepathname = os.path.join(upload_folder, safe_name)
+        uploaded_file.save(filepathname)
+        filename = safe_name
+    elif music_link:
+        try:
+            filename = download_audio_from_link(music_link)
+        except ValueError as error:
+            return jsonify({'error': str(error)}), 400
+        except Exception as error:
+            return jsonify({'error': str(error)}), 500
     else:
-        error = True
-
-    if error:
         return jsonify({'error': 'Error in music link or file in the request'}), 400
+
+    try:
+        return jsonify(separate_audio(filename, model_filename)), 200
+    except Exception as error:
+        return jsonify({'error': str(error)}), 500
