@@ -99,7 +99,7 @@ const Home = () => {
       <div className='relative w-[740px] mx-auto bg-white px-6 pt-10 pb-8 shadow-xl ring-1 ring-gray-900/5 rounded-lg'>
         <div className='mx-auto text-black'>
           <a href="https://github.com/ValentinChanter/KaraOK" target="_blank" className='flex flex-row justify-center mb-8'>
-            <Image src="/../public/logo.png" width={300} height={200} alt="KaraOK"/>
+            <Image src="/logo.png" width={300} height={200} alt="KaraOK"/>
           </a>
             <form onSubmit={handleSubmit}>
               <div className='mx-4 shadow-md px-8 py-4 rounded-lg flex flex-row justify-between mb-2'>
