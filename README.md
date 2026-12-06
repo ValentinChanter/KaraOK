@@ -63,6 +63,8 @@ Requires Node.js 20.9 or later, pnpm 9.3.0, and Python 3.10 or later. The curren
 5. Install python dependencies
 
 	```bash
+	pip install torch torchvision --index-url https://download.pytorch.org/whl/cu132
+	pip install audioread
 	pip install -r requirements.txt
 	```
 
