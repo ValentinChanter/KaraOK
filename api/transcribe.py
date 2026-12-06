@@ -44,7 +44,7 @@ def transcribe_file(
     device = "cuda" if torch.cuda.is_available() else "cpu"
     with MODEL_INFERENCE_LOCK:
         if _whisper_model is None:
-            _whisper_model = whisper.load_model("large-v3", device=device)
+            _whisper_model = whisper.load_model("medium", device=device)
         if progress_callback is None:
             transcription_result = whisper.transcribe_timestamped(
                 _whisper_model, audio
