@@ -5,12 +5,12 @@ import uuid
 
 from flask import Blueprint, jsonify, request
 from flask_cors import CORS
-from werkzeug.utils import secure_filename
 
 from api.render import render_video
 from api.separate import (
     allowed_file,
     download_audio_from_link,
+    safe_upload_filename,
     separate_audio,
     upload_folder,
 )
@@ -57,6 +57,13 @@ def _update_job(job_id, **updates):
 def _job_status(job_id):
     with _jobs_lock:
         job = _jobs.get(job_id)
+        if (
+            job is not None
+            and job['status'] in ('completed', 'failed')
+            and time.time() - job['updated_at'] > _retention_seconds
+        ):
+            del _jobs[job_id]
+            job = None
         return job.copy() if job is not None else None
 
 
@@ -129,18 +136,11 @@ def create_job():
         return jsonify({'error': 'Required processing options are missing'}), 400
 
     job_id = str(uuid.uuid4())
-    if uploaded_file and uploaded_file.filename:
-        if not allowed_file(uploaded_file.filename):
-            return jsonify({'error': 'Only MP3 and WAV uploads are supported'}), 400
-
-        safe_name = secure_filename(uploaded_file.filename)
-        stem, extension = os.path.splitext(safe_name)
-        filename = f'{stem}_{job_id[:8]}{extension.lower()}'
-        uploaded_file.save(os.path.join(upload_folder, filename))
-        source = {'type': 'upload', 'filename': filename}
-    elif music_link:
-        source = {'type': 'youtube', 'music_link': music_link}
-    else:
+    upload_filename = uploaded_file.filename if uploaded_file is not None else ''
+    has_upload = bool(upload_filename)
+    if has_upload and not allowed_file(upload_filename):
+        return jsonify({'error': 'Only MP3 and WAV uploads are supported'}), 400
+    if not has_upload and not music_link:
         return jsonify({'error': 'A file or supported music link is required'}), 400
 
     now = time.time()
@@ -155,6 +155,20 @@ def create_job():
             'completed_steps': 0,
             'updated_at': now,
         }
+
+    try:
+        if uploaded_file is not None and upload_filename:
+            safe_name = safe_upload_filename(upload_filename)
+            stem, extension = os.path.splitext(safe_name)
+            filename = f'{stem}_{job_id[:8]}{extension}'
+            uploaded_file.save(os.path.join(upload_folder, filename))
+            source = {'type': 'upload', 'filename': filename}
+        else:
+            source = {'type': 'youtube', 'music_link': music_link}
+    except Exception as error:
+        with _jobs_lock:
+            _jobs.pop(job_id, None)
+        return jsonify({'error': str(error)}), 500
 
     options = {
         'model_filename': model_filename,

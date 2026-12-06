@@ -13,6 +13,8 @@ const Home = () => {
   const [translation, setTranslation] = useState<string>('null');
   const [loadingProgress, setLoadingProgress] = useState<number>(0);
   const [currentStep, setCurrentStep] = useState<number>(0);
+  const [completedSteps, setCompletedSteps] = useState<number>(0);
+  const [jobStage, setJobStage] = useState<string>('');
   const [audioOutput, setAudioOutput] = useState<string>('');
 
   const loadingBarRefreshRate = 30
@@ -22,32 +24,8 @@ const Home = () => {
     setProcessing(false);
     setLoadingProgress(0);
     setCurrentStep(0);
-  }
-
-  const timeouts: NodeJS.Timeout[] = []
-
-  const updateLoadingProgress = (elapsedTime: number, theoricalTime: number) => {
-    const newTime = Math.round(elapsedTime / theoricalTime * 100);
-    if (newTime < 100) {
-      setLoadingProgress(newTime);
-
-      const timeout = setTimeout(() => {
-        updateLoadingProgress(elapsedTime + loadingBarMs / 1000, theoricalTime);
-      }, loadingBarMs);
-      timeouts.push(timeout);
-    }
-  }
-
-  const clearTimeouts = () => {
-    for (const timeout of timeouts) {
-      clearTimeout(timeout);
-    }
-  }
-
-  const setNewStep = (step: number) => {
-    setCurrentStep(step);
-    clearTimeouts();
-    setLoadingProgress(0);
+    setCompletedSteps(0);
+    setJobStage('');
   }
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -72,84 +50,48 @@ const Home = () => {
       setProcessing(true);
       setAudioOutput('');
       setCurrentStep(1);
+      setCompletedSteps(0);
+      setJobStage('Starting');
 
-      const separationExpectedTime = 8
-      updateLoadingProgress(0, separationExpectedTime);
-
-      const separationResponse = await fetch('/api/separate', {
+      const startResponse = await fetch('/api/jobs', {
         method: 'POST',
         body: separationForm,
       });
+      const startResult = await startResponse.json();
+      if (!startResponse.ok) {
+        throw new Error(startResult.error ?? 'Unable to start processing.');
+      }
 
-      const separationResult = await separationResponse.json();
-      if (separationResponse.ok) {
-        setNewStep(2);
-
-        const baseFilename = separationResult.base_filename;
-        const vocalsFilename = separationResult.vocals_filename;
-        const instFilename = separationResult.inst_filename;
-        const separationTime = separationResult.separation_time;
-        const audioDuration = separationResult.audio_duration;
-        
-        const transcriptionForm = new FormData();
-        transcriptionForm.append('base_filename', baseFilename);
-        transcriptionForm.append('vocals_filename', vocalsFilename);
-
-        const transcriptionExpectedTime = 31.5 * audioDuration / 132
-        updateLoadingProgress(0, transcriptionExpectedTime);
-
-        const transcriptionResponse = await fetch('/api/transcribe', {
-          method: 'POST',
-          body: transcriptionForm,
-        });
-
-        const transcriptionResult = await transcriptionResponse.json();
-        if (transcriptionResponse.ok) {
-          setNewStep(3);
-
-          const transcriptionFilename = transcriptionResult.transcription;
-          const transcTime = transcriptionResult.transc_time;
-
-          const renderForm = new FormData();
-          renderForm.append('alphabet', alphabet);
-          renderForm.append('translation', translation);
-          renderForm.append('base_filename', baseFilename);
-          renderForm.append('inst_filename', instFilename);
-          renderForm.append('transcription', transcriptionFilename);
-
-          const renderExpectedTime = 274.25 * audioDuration / 244
-          updateLoadingProgress(0, renderExpectedTime);
-
-          const renderResponse = await fetch('/api/render', {
-            method: 'POST',
-            body: renderForm,
-          });
-
-          const renderResult = await renderResponse.json();
-          if (renderResponse.ok) {
-            setNewStep(0);
-
-            const videoPath = renderResult.video;
-            const renderTime = renderResult.render_time;
-
-            setAudioOutput(videoPath);
-            setMessage(`Success! Separation time: ${separationTime}, Transcription time: ${transcTime}, Render time: ${renderTime}`);
-            setProcessing(false);
-            setLoadingProgress(0);
-          } else {
-            setMessage(`Error in render: ${renderResult.error}`);
-            resetStates();
-          }
-        } else {
-          setMessage(`Error in transcription: ${transcriptionResult.error}`);
-          resetStates();
+      while (true) {
+        const statusResponse = await fetch(
+          `/api/jobs/${encodeURIComponent(startResult.job_id)}`,
+          { cache: 'no-store' },
+        );
+        const status = await statusResponse.json();
+        if (!statusResponse.ok) {
+          throw new Error(status.error ?? 'Unable to read processing status.');
         }
-      } else {
-        setMessage(`Error in separation: ${separationResult.error}`);
-        resetStates();
+
+        setCompletedSteps(status.completed_steps);
+        setCurrentStep(Math.min(status.completed_steps + 1, 3));
+        setJobStage(status.stage);
+
+        if (status.status === 'failed') {
+          throw new Error(status.error ?? 'Processing failed.');
+        }
+        if (status.status === 'completed') {
+          setAudioOutput(status.result.video);
+          setMessage(
+            `Success! Separation time: ${status.result.separation_time}, Transcription time: ${status.result.transc_time}, Render time: ${status.result.render_time}`,
+          );
+          resetStates();
+          break;
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     } catch (error) {
-      setMessage('Error uploading file.');
+      setMessage(error instanceof Error ? error.message : 'Processing failed.');
       resetStates();
     }
   };
@@ -214,8 +156,31 @@ const Home = () => {
                 <button className='text-white w-full h-full py-4 text-3xl font-bold' disabled={processing}>OK!</button>
               </div>
             </form>
-            <div className={`mx-4 mt-6 bg-[#fff0b4] rounded-full h-6 dark:bg-[#5e5b52]${currentStep == 0 ? " hidden" : ""}`}>
-              <div className='bg-[#ffdc5e] h-6 rounded-full text-lg font-medium text-white text-center p-0.5 leading-none overflow-hidden whitespace-nowrap' style={{width: `${loadingProgress}%`}}>Step {currentStep}/3</div>
+            <div className={`mx-4 mt-6${currentStep === 0 ? " hidden" : ""}`}>
+              <div
+                role="progressbar"
+                aria-label={`Processing step ${currentStep} of 3`}
+                aria-valuemin={0}
+                aria-valuemax={3}
+                aria-valuenow={completedSteps}
+                className="flex h-6 gap-1 overflow-hidden rounded-full bg-[#fff0b4] dark:bg-[#5e5b52]"
+              >
+                {[0, 1, 2].map((step) => (
+                  <div
+                    key={step}
+                    className={`flex-1 ${
+                      step < completedSteps
+                        ? "bg-[#ffdc5e]"
+                        : step === currentStep - 1
+                          ? "animate-pulse bg-[#ffdc5e]"
+                          : "bg-transparent"
+                    }`}
+                  />
+                ))}
+              </div>
+              <p className="mt-2 text-center text-sm" aria-live="polite">
+                Step {currentStep}/3: {jobStage}
+              </p>
             </div>
             <div className={`mx-4 mt-6 flex flex-row justify-center rounded-full shadow-lg bg-[#ffdc5e]${audioOutput ? "" : " hidden"}`}>
               <a className='text-white w-full h-full py-4 text-3xl font-bold text-center' href={audioOutput} download>Download</a>
