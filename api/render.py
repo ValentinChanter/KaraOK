@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import time
+from typing import Callable
 from flask import request, jsonify, Blueprint
 from flask_cors import CORS
 
@@ -10,6 +11,7 @@ import pykakasi
 from PIL import ImageFont
 from moviepy import TextClip, CompositeVideoClip, AudioFileClip, ColorClip, VideoClip
 from moviepy.video.tools.subtitles import SubtitlesClip
+from proglog import TqdmProgressBarLogger
 from sudachipy import Dictionary
 
 from googletrans import Translator
@@ -591,7 +593,32 @@ class EmptyTranscriptionError(ValueError):
     pass
 
 
-def render_video(alphabet, translation_lang, base_filename, inst_filename, transcription_filename):
+class _RenderProgressLogger(TqdmProgressBarLogger):
+    def __init__(self, progress_callback):
+        self.progress_callback = progress_callback
+        self.last_reported_progress = None
+        super().__init__()
+
+    def bars_callback(self, bar, attr, value, old_value):
+        if bar == "frame_index" and attr == "index" and value > 0:
+            total = self.bars[bar]["total"]
+            if total:
+                progress = round(value * 100 / total)
+                progress = max(1, min(99, progress))
+                if progress != self.last_reported_progress:
+                    self.last_reported_progress = progress
+                    self.progress_callback(progress)
+        super().bars_callback(bar, attr, value, old_value)
+
+
+def render_video(
+    alphabet,
+    translation_lang,
+    base_filename,
+    inst_filename,
+    transcription_filename,
+    progress_callback: Callable[[int], None] | None = None,
+):
     inst_filepath = os.path.join(tmp_folder, inst_filename)
     transcription_filepath = os.path.join(tmp_folder, transcription_filename)
 
@@ -821,6 +848,11 @@ def render_video(alphabet, translation_lang, base_filename, inst_filename, trans
         public_video_filepath = os.path.join(public_folder, video_filepath)
         with tempfile.NamedTemporaryFile(suffix=".m4a", delete=False) as temp_audio:
             temp_audio_filepath = temp_audio.name
+        progress_logger = (
+            _RenderProgressLogger(progress_callback)
+            if progress_callback is not None
+            else "bar"
+        )
         final_video.write_videofile(
             public_video_filepath,
             fps=fps,
@@ -829,6 +861,7 @@ def render_video(alphabet, translation_lang, base_filename, inst_filename, trans
             preset='veryfast',
             temp_audiofile=temp_audio_filepath,
             remove_temp=False,
+            logger=progress_logger,
         )
 
         video_end = time.time()

@@ -9,6 +9,7 @@ pykakasi
 SudachiPy==0.6.9
 SudachiDict-core==20251022
 moviepy>=2,<3
+proglog
 yt-dlp
 googletrans
 # MoviePy 2.2.1 requires Pillow <12.

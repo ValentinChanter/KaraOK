@@ -13,6 +13,7 @@ const Home = () => {
   const [translation, setTranslation] = useState<string>('null');
   const [currentStep, setCurrentStep] = useState<number>(0);
   const [completedSteps, setCompletedSteps] = useState<number>(0);
+  const [stageProgress, setStageProgress] = useState<number | null>(null);
   const [jobStage, setJobStage] = useState<string>('');
   const [audioOutput, setAudioOutput] = useState<string>('');
 
@@ -20,6 +21,7 @@ const Home = () => {
     setProcessing(false);
     setCurrentStep(0);
     setCompletedSteps(0);
+    setStageProgress(null);
     setJobStage('');
   }
 
@@ -48,6 +50,7 @@ const Home = () => {
       setAudioOutput('');
       setCurrentStep(1);
       setCompletedSteps(0);
+      setStageProgress(null);
       setJobStage('Starting');
 
       const startResponse = await fetch('/api/jobs', {
@@ -70,6 +73,11 @@ const Home = () => {
         }
 
         setCompletedSteps(status.completed_steps);
+        setStageProgress(
+          typeof status.stage_progress === 'number'
+            ? status.stage_progress
+            : null,
+        );
         setCurrentStep(Math.min(status.completed_steps + 1, 3));
         setJobStage(status.stage);
 
@@ -159,21 +167,34 @@ const Home = () => {
                 aria-label={`Processing step ${currentStep} of 3`}
                 aria-valuemin={0}
                 aria-valuemax={3}
-                aria-valuenow={completedSteps}
+                aria-valuenow={
+                  stageProgress === null
+                    ? undefined
+                    : completedSteps + stageProgress / 100
+                }
                 className="flex h-6 gap-1 overflow-hidden rounded-full bg-[#fff0b4] dark:bg-[#5e5b52]"
               >
-                {[0, 1, 2].map((step) => (
-                  <div
-                    key={step}
-                    className={`flex-1 ${
-                      step < completedSteps
-                        ? "bg-[#ffdc5e]"
-                        : step === currentStep - 1
-                          ? "animate-pulse bg-[#ffdc5e]"
-                          : "bg-transparent"
-                    }`}
-                  />
-                ))}
+                {[0, 1, 2].map((step) => {
+                  const isCurrent = step === currentStep - 1;
+                  const fillPercent =
+                    step < completedSteps
+                      ? 100
+                      : isCurrent
+                        ? stageProgress ?? 100
+                        : 0;
+                  return (
+                    <div key={step} className="flex-1 bg-transparent">
+                      <div
+                        className={`h-full bg-[#ffdc5e] ${
+                          isCurrent && stageProgress === null
+                            ? 'animate-pulse'
+                            : 'transition-all duration-700 ease-linear'
+                        }`}
+                        style={{ width: `${fillPercent}%` }}
+                      />
+                    </div>
+                  );
+                })}
               </div>
               <p className="mt-2 text-center text-sm" aria-live="polite">
                 Step {currentStep}/3: {jobStage}

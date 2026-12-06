@@ -68,9 +68,16 @@ def _job_status(job_id):
 
 
 def _run_job(job_id, source, options):
+    def report_progress(progress):
+        _update_job(job_id, stage_progress=progress)
+
     try:
         if source['type'] == 'youtube':
-            _update_job(job_id, stage='Downloading audio')
+            _update_job(
+                job_id,
+                stage='Downloading audio',
+                stage_progress=None,
+            )
             filename = download_audio_from_link(
                 source['music_link'],
                 suffix=f"_{job_id[:8]}",
@@ -78,23 +85,35 @@ def _run_job(job_id, source, options):
         else:
             filename = source['filename']
 
-        _update_job(job_id, status='running', stage='Separating audio')
-        separation = separate_audio(filename, options['model_filename'])
+        _update_job(
+            job_id,
+            status='running',
+            stage='Separating audio',
+            stage_progress=None,
+        )
+        separation = separate_audio(
+            filename,
+            options['model_filename'],
+            progress_callback=report_progress,
+        )
 
         _update_job(
             job_id,
             stage='Transcribing vocals',
             completed_steps=1,
+            stage_progress=None,
         )
         transcription = transcribe_file(
             separation['base_filename'],
             separation['vocals_filename'],
+            progress_callback=report_progress,
         )
 
         _update_job(
             job_id,
             stage='Rendering video',
             completed_steps=2,
+            stage_progress=None,
         )
         rendered = render_video(
             options['alphabet'],
@@ -102,6 +121,7 @@ def _run_job(job_id, source, options):
             separation['base_filename'],
             separation['inst_filename'],
             transcription['transcription'],
+            progress_callback=report_progress,
         )
 
         _update_job(
@@ -109,6 +129,7 @@ def _run_job(job_id, source, options):
             status='completed',
             stage='Complete',
             completed_steps=3,
+            stage_progress=100,
             result={
                 **separation,
                 **transcription,
@@ -153,6 +174,7 @@ def create_job():
             'status': 'queued',
             'stage': 'Queued',
             'completed_steps': 0,
+            'stage_progress': None,
             'updated_at': now,
         }
 

@@ -1,6 +1,9 @@
+import sys
 import os
 import time
 import re
+from contextlib import ExitStack
+from typing import Callable
 from flask import request, jsonify, Blueprint
 from flask_cors import CORS
 from werkzeug.utils import secure_filename
@@ -8,6 +11,7 @@ from werkzeug.utils import secure_filename
 from audio_separator.separator import Separator
 from moviepy import AudioFileClip
 from api.model_runtime import MODEL_INFERENCE_LOCK
+from api.progress import track_tqdm_progress
 
 import yt_dlp
 
@@ -87,13 +91,33 @@ def download_audio_from_link(music_link, suffix=""):
     return filename
 
 
-def separate_audio(filename, model_filename):
+def separate_audio(
+    filename,
+    model_filename,
+    progress_callback: Callable[[int], None] | None = None,
+):
     base_filename = os.path.splitext(filename)[0]
     filename = os.path.join(upload_folder, filename)
     audio_start = time.time()
     with MODEL_INFERENCE_LOCK:
         active_separator = _get_separator(model_filename)
-        active_separator.separate(filename)
+        if progress_callback is None:
+            active_separator.separate(filename)
+        else:
+            architecture_modules = [
+                module
+                for name, module in tuple(sys.modules.items())
+                if name.startswith(
+                    "audio_separator.separator.architectures."
+                )
+                and hasattr(module, "tqdm")
+            ]
+            with ExitStack() as progress_stack:
+                for module in architecture_modules:
+                    progress_stack.enter_context(
+                        track_tqdm_progress(module, progress_callback)
+                    )
+                active_separator.separate(filename)
 
     base_model_filename = os.path.splitext(model_filename)[0]
     vocals_filename = f"{base_filename}_(Vocals)_{base_model_filename}.wav"

@@ -21,7 +21,7 @@ Audio separation uses deep neural networks with [audio-separator](https://pypi.o
 
 Japanese furigana and romaji use SudachiPy's core dictionary for context-aware readings. Pykakasi converts Sudachi's kana readings to Hepburn romaji and supplies a fallback only when Sudachi has no reading. This improves common word and compound readings, but cannot guarantee the intended reading of every sung or poetic lyric.
 
-Processing runs as a background job; the frontend polls the API for the current stage and completed stages rather than estimating progress from elapsed time. Job state is in memory, completed jobs expire after one hour, and records are capped at 100, so multi-worker deployments need shared job storage for reliable polling.
+Processing runs as a background job; the frontend polls the API for the current stage and library-reported progress. Job state is in memory, completed jobs expire after one hour, and records are capped at 100, so multi-worker deployments need shared job storage for reliable polling.
 
 ## Requirements
 
