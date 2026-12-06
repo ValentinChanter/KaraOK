@@ -16,7 +16,19 @@ _whisper_model = None
 
 @transcribe.route('/api/transcribe', methods=['POST'])
 def transcribe_audio():
+    base_filename = request.form.get('base_filename')
     vocals_filename = request.form.get('vocals_filename')
+    if not base_filename or not vocals_filename:
+        return jsonify({'error': 'Base and vocals filenames are required'}), 400
+
+    try:
+        return jsonify(transcribe_file(base_filename, vocals_filename)), 200
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+def transcribe_file(base_filename, vocals_filename):
+    global _whisper_model
     vocals_filepath = os.path.join(tmp_folder, vocals_filename)
 
     transc_start = time.time()
@@ -31,6 +43,9 @@ def transcribe_audio():
         )
     transcription_filename = f"{base_filename}.json"
     transcription_path = os.path.join(tmp_folder, transcription_filename)
+    with open(transcription_path, "w") as f:
+        json.dump(transcription_result, f)
+
     transc_time = time.time() - transc_start
 
     return {
