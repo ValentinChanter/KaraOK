@@ -90,6 +90,8 @@ Unfortunately, if the computer hosting the api part of the app doesn't have hard
 
 Besides, the first time a model is used both for audio separation and lyrics generation, it will take a long time because it will need to download the model(s) before processing.
 
+After loading, each API worker keeps Whisper and the currently selected separator model in memory. Separation and transcription model work is serialized within that worker; multiple API worker processes have separate model copies and locks.
+
 ### Hardware acceleration is available but unused
 
 Please check out the Installation section of [audio-separator](https://pypi.org/project/audio-separator/) to properly configure python dependencies. If you're using `conda`, make sure you're using the command for the virtual environment instead of a command or alias executing for your base.

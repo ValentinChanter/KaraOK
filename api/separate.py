@@ -6,6 +6,8 @@ from flask_cors import CORS
 
 import librosa
 from audio_separator.separator import Separator
+from moviepy import AudioFileClip
+from api.model_runtime import MODEL_INFERENCE_LOCK
 
 import yt_dlp
 
@@ -50,12 +52,9 @@ def separate_audio(filename):
 
     try:
         audio_start = time.time()
-        separator = Separator(
-            output_dir=tmp_folder,
-            output_format="wav"
-        )
-        separator.load_model(model_filename=model_filename)
-        separator.separate(filename)
+    with MODEL_INFERENCE_LOCK:
+        active_separator = _get_separator(model_filename)
+        active_separator.separate(filename)
 
         # Define the output file name based on the chosen model and output format
         base_model_filename = os.path.splitext(model_filename)[0]
