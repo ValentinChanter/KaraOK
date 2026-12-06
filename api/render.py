@@ -318,6 +318,15 @@ def get_furigana_mapping(text):
     return [kanji_list, furigana_list]
 
 
+def join_romaji_words(words):
+    parts = []
+    for index, word in enumerate(words):
+        if index and words[index - 1].get("space_after", True):
+            parts.append(" ")
+        parts.append(word["text"])
+    return "".join(parts)
+
+
 def convert_japanese_segments_to_romaji(segments):
     tokenizer = get_sudachi_tokenizer()
     kakasi = pykakasi.kakasi()
@@ -340,9 +349,7 @@ def convert_japanese_segments_to_romaji(segments):
             raise ValueError("Japanese word timings do not match the segment text.")
 
         character_index = 0
-        token_data = []
-        readings = []
-        total_romaji_weight = 0
+        word_groups = []
         for token in tokenizer.tokenize(source_text):
             surface = token.surface()
             token_characters = source_characters[
@@ -355,59 +362,144 @@ def convert_japanese_segments_to_romaji(segments):
             reading = token.reading_form()
             if not reading or reading == "*":
                 reading = surface
-            token_romaji = "".join(
-                item["hepburn"] for item in kakasi.convert(reading)
+            part_of_speech = list(token.part_of_speech())
+            previous_group = word_groups[-1] if word_groups else None
+            previous_pos = (
+                list(previous_group["part_of_speech"])
+                if previous_group is not None
+                else ["", ""]
             )
-            weight = max(len(token_romaji), 1)
-            total_romaji_weight += weight
-            readings.append(reading)
-            token_data.append({
-                "characters": token_characters,
-                "weight": weight,
-                "source_length": len(surface),
-            })
+            previous_ends_sokuon = (
+                previous_group is not None
+                and previous_group["last_reading"].endswith(("ッ", "っ"))
+            )
+            attach_to_previous = previous_group is not None and (
+                previous_ends_sokuon
+                or (
+                    part_of_speech[0] == "助動詞"
+                    and previous_pos[0] in ("動詞", "助動詞", "形容詞")
+                )
+                or (
+                    part_of_speech[0] == "助詞"
+                    and part_of_speech[1] == "接続助詞"
+                    and previous_pos[0] in ("動詞", "形容詞")
+                )
+                or part_of_speech[0] == "補助記号"
+            )
+
+            if previous_group is not None and attach_to_previous:
+                previous_group["readings"].append(reading)
+                previous_group["characters"].extend(token_characters)
+                previous_group["source_length"] += len(surface)
+                previous_group["part_of_speech"] = part_of_speech
+                previous_group["last_reading"] = reading
+            else:
+                word_groups.append({
+                    "readings": [reading],
+                    "characters": token_characters,
+                    "source_length": len(surface),
+                    "part_of_speech": part_of_speech,
+                    "last_reading": reading,
+                })
 
         if character_index != len(source_characters):
             raise ValueError("Sudachi did not consume all segment characters.")
 
-        romaji_text = "".join(
-            item["hepburn"]
-            for item in kakasi.convert("".join(readings))
-        )
         romaji_words = []
-        character_index = 0
-        cumulative_weight = 0
-        for index, token in enumerate(token_data):
-            cumulative_weight += token["weight"]
-            end_index = (
-                len(romaji_text)
-                if index == len(token_data) - 1
-                else round(
-                    len(romaji_text) * cumulative_weight / total_romaji_weight
-                )
+        for group in word_groups:
+            word_text = "".join(
+                item["hepburn"]
+                for item in kakasi.convert("".join(group["readings"]))
             )
-            token_romaji = romaji_text[character_index:end_index]
-            character_index = end_index
-            token_characters = token["characters"]
-            if not token_romaji or not token_characters:
+            if not word_text:
                 continue
 
+            word_characters = group["characters"]
             romaji_word = {
-                "start": token_characters[0]["start"],
-                "end": token_characters[-1]["end"],
-                "text": token_romaji,
-                "source_length": token["source_length"],
+                "start": word_characters[0]["start"],
+                "end": word_characters[-1]["end"],
+                "text": word_text,
+                "source_length": group["source_length"],
+                "space_after": True,
             }
-            if token_characters[0]["confidence"] is not None:
-                romaji_word["confidence"] = token_characters[0]["confidence"]
+            if word_characters[0]["confidence"] is not None:
+                romaji_word["confidence"] = word_characters[0]["confidence"]
             romaji_words.append(romaji_word)
 
-        segment["text"] = romaji_text
+        segment["text"] = join_romaji_words(romaji_words)
         segment["words"] = romaji_words
 
 
-def split_romaji_segments(segments):
-    line_limit = DEFAULT_JAPANESE_LINE_CHARACTERS
+def _split_long_romaji_word(word, font_metrics, max_line_width):
+    if font_metrics is None or max_line_width is None:
+        return [word]
+
+    text = word["text"]
+    if font_metrics.getlength(text) <= max_line_width:
+        return [word]
+
+    if max_line_width <= 0:
+        raise ValueError("The available width for romaji text must be positive.")
+
+    parts = []
+    start_index = 0
+    duration = word["end"] - word["start"]
+    while start_index < len(text):
+        end_index = start_index
+        while (
+            end_index < len(text)
+            and font_metrics.getlength(text[start_index:end_index + 1])
+            <= max_line_width
+        ):
+            end_index += 1
+
+        if end_index == start_index:
+            raise ValueError(
+                "A romaji character is wider than the available line width."
+            )
+
+        if (
+            end_index < len(text)
+            and text[end_index - 1].lower() == text[end_index].lower()
+        ):
+            if (
+                font_metrics.getlength(text[end_index - 1:end_index + 1])
+                > max_line_width
+            ):
+                raise ValueError(
+                    "A doubled romaji consonant is wider than the available line width."
+                )
+            if end_index - start_index == 1:
+                end_index += 1
+            else:
+                end_index -= 1
+
+        is_last_part = end_index == len(text)
+        parts.append({
+            **word,
+            "text": text[start_index:end_index],
+            "start": word["start"] + duration * start_index / len(text),
+            "end": word["start"] + duration * end_index / len(text),
+            "space_after": (
+                word.get("space_after", True) if is_last_part else False
+            ),
+        })
+        start_index = end_index
+
+    return parts
+
+
+def split_romaji_segments(
+    segments,
+    font_metrics=None,
+    max_line_width=None,
+):
+    has_width_limit = font_metrics is not None and max_line_width is not None
+    line_limit = (
+        max_line_width
+        if has_width_limit
+        else DEFAULT_JAPANESE_LINE_CHARACTERS
+    )
     new_segments = []
     segment_id = 0
 
@@ -424,22 +516,41 @@ def split_romaji_segments(segments):
                 "id": segment_id,
                 "start": current_words[0]["start"],
                 "end": current_words[-1]["end"],
-                "text": "".join(word["text"] for word in current_words),
+                "text": join_romaji_words(current_words),
                 "words": current_words,
             })
             segment_id += 1
             current_words = []
             current_source_length = 0
 
-        for word in segment["words"]:
-            source_length = word["source_length"]
-            if (
-                current_words
-                and current_source_length + source_length > line_limit
-            ):
-                append_segment()
-            current_words.append(word)
-            current_source_length += source_length
+        for original_word in segment["words"]:
+            words = (
+                _split_long_romaji_word(
+                    original_word,
+                    font_metrics,
+                    max_line_width,
+                )
+                if has_width_limit
+                else [original_word]
+            )
+            for word in words:
+                source_length = word.get("source_length", 1)
+                if font_metrics is not None and max_line_width is not None:
+                    exceeds_limit = (
+                        current_words
+                        and font_metrics.getlength(
+                            join_romaji_words(current_words + [word])
+                        ) > line_limit
+                    )
+                else:
+                    exceeds_limit = (
+                        current_words
+                        and current_source_length + source_length > line_limit
+                    )
+                if exceeds_limit:
+                    append_segment()
+                current_words.append(word)
+                current_source_length += source_length
 
         append_segment()
 
@@ -452,7 +563,10 @@ def build_line_progression(segment, font_metrics, is_latin):
     words = segment["words"]
     for index, word in enumerate(words):
         word_width = font_metrics.getlength(word["text"])
-        if is_latin and index < len(words) - 1:
+        if (
+            index < len(words) - 1
+            and word.get("space_after", is_latin)
+        ):
             word_width += font_metrics.getlength(" ")
         next_x = current_x + word_width
         word_progressions.append({
@@ -680,7 +794,11 @@ def render_video(
             segments = remove_spaces_ja(segments)
             if alphabet == "romaji":
                 convert_japanese_segments_to_romaji(segments)
-                segments = split_romaji_segments(segments)
+                segments = split_romaji_segments(
+                    segments,
+                    font_metrics,
+                    video_size[0] - bottom_position[0] - 4,
+                )
             else:
                 line_font_metrics = font_metrics if alphabet == "kanjitokana" else None
                 line_width = video_size[0] - bottom_position[0] - 4 if line_font_metrics else None
