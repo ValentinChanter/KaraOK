@@ -5,7 +5,6 @@ from flask import request, jsonify, Blueprint
 from flask_cors import CORS
 
 import numpy as np
-import librosa
 import pykakasi
 from moviepy.editor import TextClip, CompositeVideoClip, AudioFileClip, ColorClip, ImageSequenceClip
 from moviepy.video.tools.subtitles import SubtitlesClip
@@ -72,155 +71,196 @@ def split_text(segments, lang):
 
     return new_segments
 
-def is_kanji(char):
-    code_point = ord(char)
-    if 0x4E00 <= code_point <= 0x9FFF or \
-       0x3400 <= code_point <= 0x4DBF or \
-       0x20000 <= code_point <= 0x2A6DF:
-        return True
-    return False
+def split_text_ja(segments, font_metrics=None, max_line_width=None):
+    line_limit = (
+        max_line_width
+        if font_metrics and max_line_width
+        else DEFAULT_JAPANESE_LINE_CHARACTERS
+    )
 
-def split_text_ja(segments):
-    i = 0
+    def text_width(text):
+        return font_metrics.getlength(text) if font_metrics else len(text)
+
+    def split_word_parts(word, parts):
+        if len(parts) == 1:
+            return [word]
+        duration = word["end"] - word["start"]
+        text_length = len(word["text"])
+        offset = 0
+        split_words = []
+        for part in parts:
+            part_end = offset + len(part)
+            split_words.append({
+                **word,
+                "text": part,
+                "start": word["start"] + duration * offset / text_length,
+                "end": word["start"] + duration * part_end / text_length,
+            })
+            offset = part_end
+        return split_words
+
+    def split_word(word):
+        parts = []
+        part = ""
+        for char in word["text"]:
+            if part and text_width(part + char) > line_limit:
+                parts.append(part)
+                part = ""
+            part += char
+        if part:
+            parts.append(part)
+        return split_word_parts(word, parts)
+
     new_segments = []
+    segment_id = 0
     for segment in segments:
-        char_list = list(segment["text"])
-        char_list_len = len(char_list)
-        begin = 0
-        split_index = -1
-        
-        while char_list_len >= 13:
-            split_index += 10
-            remove = 10
-            while(split_index + 1 < char_list_len and is_kanji(char_list[split_index]) and is_kanji(char_list[split_index+1])):
-                split_index += 1
-                remove += 1
+        lines = []
+        current_words = []
+        current_text = ""
 
-            if split_index >= char_list_len:
-                split_index = char_list_len - 1 
-            
-            index_last_word = 0
-            nb_words_tmp = 0
-            for word in segment["words"]:
-                nb_words_tmp += len(list(word["text"]))
-                if nb_words_tmp >= split_index:
-                    break
-                index_last_word += 1
+        for original_word in segment["words"]:
+            for word in split_word(original_word):
+                word_text = word["text"]
+                if not current_words:
+                    current_words = [word]
+                    current_text = word_text
+                    continue
 
+                candidate_text = current_text + word_text
+                if text_width(candidate_text) <= line_limit:
+                    current_words.append(word)
+                    current_text = candidate_text
+                    continue
+
+                if word_text.startswith(("っ", "ッ")):
+                    split_at = len(current_words)
+                    for candidate_start in range(len(current_words) - 1, -1, -1):
+                        suffix_text = "".join(
+                            item["text"] for item in current_words[candidate_start:]
+                        )
+                        if text_width(suffix_text + word_text) <= line_limit:
+                            split_at = candidate_start
+                        else:
+                            break
+
+                    if split_at < len(current_words):
+                        lines.append(current_words[:split_at])
+                        current_words = current_words[split_at:] + [word]
+                        current_text = "".join(item["text"] for item in current_words)
+                        continue
+
+                    last_word = current_words[-1]
+                    last_text = last_word["text"]
+                    for split_index in range(len(last_text) - 1, 0, -1):
+                        head, tail = last_text[:split_index], last_text[split_index:]
+                        if text_width(tail + word_text) <= line_limit:
+                            head_word, tail_word = split_word_parts(last_word, [head, tail])
+                            lines.append(current_words[:-1] + [head_word])
+                            current_words = [tail_word, word]
+                            current_text = tail + word_text
+                            break
+                    else:
+                        lines.append(current_words)
+                        current_words = [word]
+                        current_text = word_text
+                    continue
+
+                lines.append(current_words)
+                current_words = [word]
+                current_text = word_text
+
+        if current_words:
+            lines.append(current_words)
+
+        for words in lines:
             new_segments.append({
-                "id": i,
-                "seek": segment["seek"],
-                "start": segment["words"][begin]["start"],
-                "end": segment["words"][index_last_word-1]["end"],
-                "text": "".join([w["text"] for w in segment["words"][begin:index_last_word]]),
-                "temperature": segment["temperature"],
-                "avg_logprob": segment["avg_logprob"],
-                "compression_ratio": segment["compression_ratio"],
-                "no_speech_prob": segment["no_speech_prob"],
-                "confidence": segment["confidence"],
-                "words": segment["words"][begin:index_last_word]
+                **segment,
+                "id": segment_id,
+                "start": words[0]["start"],
+                "end": words[-1]["end"],
+                "text": "".join(word["text"] for word in words),
+                "words": words,
             })
-
-            i += 1
-            begin = index_last_word
-            char_list_len -= remove
-
-        if char_list_len > 0:
-            new_segments.append({
-                "id": i,
-                "seek": segment["seek"],
-                "start": segment["words"][begin]["start"],
-                "end": segment["end"],
-                "text": "".join([w["text"] for w in segment["words"][begin:]]),
-                "temperature": segment["temperature"],
-                "avg_logprob": segment["avg_logprob"],
-                "compression_ratio": segment["compression_ratio"],
-                "no_speech_prob": segment["no_speech_prob"],
-                "confidence": segment["confidence"],
-                "words": segment["words"][begin:]
-            })
-
-            i += 1
+            segment_id += 1
 
     return new_segments
 
 def split_text_spaces_1_ja(segments):
     new_segments = []
-    id = 0 
-
+    segment_id = 0
     for segment in segments:
+        current_words = []
+        previous_end = None
 
-        words = segment["words"]
-        contains_space = False
-
-        for word in words:
-            if word["text"] == ' ':
-                contains_space = True
-                break
-
-        if contains_space:
-    
+        def append_segment():
+            nonlocal segment_id, current_words
+            if not current_words:
+                return
+            new_segments.append({
+                **segment,
+                "id": segment_id,
+                "start": current_words[0]["start"],
+                "end": current_words[-1]["end"],
+                "text": "".join(word["text"] for word in current_words),
+                "words": current_words,
+            })
+            segment_id += 1
             current_words = []
-            current_words_tmp = []
-            space_nb = 0
-            
-            for word in words:
-                if(word["text"] != ' '):
-                    current_words_tmp.append(word)
-                else:
-                    current_words.append(current_words_tmp)
-                    current_words_tmp = []
-                    space_nb += 1
-            space_nb += 1
-            current_words.append(current_words_tmp)
 
-            i = 0
-            for i in range(space_nb):
-                new_segments.append({
-                    "id": id,
-                    "seek": segment["seek"],
-                    "start": current_words[i][0]["start"],
-                    "end": current_words[i][-1]["end"],
-                    "text": "".join([w["text"] for w in current_words[i]]),
-                    "temperature": segment["temperature"],
-                    "avg_logprob": segment["avg_logprob"],
-                    "compression_ratio": segment["compression_ratio"],
-                    "no_speech_prob": segment["no_speech_prob"],
-                    "confidence": segment["confidence"],
-                    "words": current_words[i]
+        for word in segment["words"]:
+            raw_text = word["text"]
+            parts = raw_text.split()
+            has_space = raw_text != raw_text.strip() or len(parts) > 1
+            has_pause = (
+                current_words
+                and previous_end is not None
+                and word["start"] - previous_end >= JAPANESE_PAUSE_GAP_SECONDS
+            )
+            if has_space or has_pause:
+                append_segment()
+
+            if not parts:
+                previous_end = word["end"]
+                continue
+
+            duration = word["end"] - word["start"]
+            text_length = sum(len(part) for part in parts)
+            offset = 0
+            for part in parts:
+                if current_words and len(parts) > 1:
+                    append_segment()
+                part_end = offset + len(part)
+                current_words.append({
+                    **word,
+                    "text": part,
+                    "start": word["start"] + duration * offset / text_length,
+                    "end": word["start"] + duration * part_end / text_length,
                 })
-                id += 1
-        else:
-            new_segments.append(segment)
-            id += 1
+                offset = part_end
+                if part.endswith(("。", "！", "？", "!", "?")):
+                    append_segment()
+            previous_end = word["end"]
+
+        append_segment()
     return new_segments
 
 def remove_spaces_ja(segments):
     new_segments = []
     
     for segment in segments:
-
-        words = segment["words"]
-        new_words = []
-        for word in words:
-            new_word = word
-            new_word["text"] = word["text"].replace(" ", "")
-            new_words.append(new_word)
-
-        new_text = segment["text"].replace(" ", "")
-
+        words = [
+            {**word, "text": "".join(word["text"].split())}
+            for word in segment["words"]
+        ]
+        words = [word for word in words if word["text"]]
+        if not words:
+            continue
         new_segments.append({
-            "id": segment["id"],
-            "seek": segment["seek"],
-            "start": segment["start"],
-            "end": segment["end"],
-            "text": new_text,
-            "temperature": segment["temperature"],
-            "avg_logprob": segment["avg_logprob"],
-            "compression_ratio": segment["compression_ratio"],
-            "no_speech_prob": segment["no_speech_prob"],
-            "confidence": segment["confidence"],
-            "words": new_words
+            **segment,
+            "start": words[0]["start"],
+            "end": words[-1]["end"],
+            "text": "".join(word["text"] for word in words),
+            "words": words,
         })
     
     return new_segments
@@ -473,8 +513,18 @@ def render_audio():
         with open(transcription_filepath, 'r', encoding="utf-8") as f:
             transcription_result = json.load(f)
 
-        y, sr = librosa.load(inst_filepath)
-        audio_duration = librosa.get_duration(y=y, sr=sr)
+        segments = [
+            segment
+            for segment in (transcription_result.get('segments') or [])
+            if segment.get('text') and segment['text'].strip() and segment.get('words')
+        ]
+        if not segments:
+            raise EmptyTranscriptionError(
+                'The transcription contains no speech segments to render.'
+            )
+
+        audio = AudioFileClip(inst_filepath)
+        audio_duration = audio.duration
 
         fps = 24
         video_size = (1280, 720)
@@ -503,7 +553,14 @@ def render_audio():
         if lang == "ja":
             segments = split_text_spaces_1_ja(segments)
             segments = remove_spaces_ja(segments)
-            segments = split_text_ja(segments)
+            if alphabet == "romaji":
+                convert_japanese_segments_to_romaji(segments)
+                segments = split_romaji_segments(segments)
+            else:
+                line_font_metrics = font_metrics if alphabet == "kanjitokana" else None
+                line_width = video_size[0] - bottom_position[0] - 4 if line_font_metrics else None
+                segments = split_text_ja(segments, line_font_metrics, line_width)
+
             if alphabet == "kanjitokana":
                 kanji_list, furigana_list = get_furigana_mapping(transcription_result["text"])
             if alphabet == "romaji":
@@ -576,10 +633,10 @@ def render_audio():
         if is_latin:
             segments = split_text(segments, lang)
 
-        #Format the transcription into a list like [((ta,tb),'some text'),...]
-        subs = [((0, segments[0]['start']), "[pause]")]
-        furiganas = [((0, segments[0]['start']), "[pause]")] if lang == "ja" and alphabet == "kanjitokana" else []
-        next_line = []
+        if not segments:
+            raise EmptyTranscriptionError(
+                'The transcription contains no speech segments to render.'
+            )
 
         doTranslation = translation_lang != "null" and translation_lang != lang
         translatedSubs = []
@@ -591,9 +648,7 @@ def render_audio():
             start = segment['start']
             end = segment['end']
             text = segment['text']
-            prev_start = 0
-            prev_end = 0
-            next_start = segments[segments.index(segment) + 1]['start'] if segment != segments[-1] else audio_duration
+            next_start = segments[i + 1]['start'] if i + 1 < len(segments) else audio_duration
             corrected_end = end + 3 if next_start - end >= 3 else next_start
 
             subs.append(((start, corrected_end), text))
@@ -601,60 +656,21 @@ def render_audio():
             if doTranslation:
                 translatedSubs.append(((start, corrected_end), translator.translate(text, dest=translation_lang).text))
 
-            if i > 0:
-                prev_start = segments[i - 1]['start']
-                prev_end = segments[i - 1]['end']
-                next_line.append(((prev_start, start if start - prev_end < 5 else prev_end + 5), text))
-            
-            # Also append an empty text from end to start of next subtitle (or end of song if it is the last one) to hide blue rectangle
-            subs.append(((corrected_end, next_start), "[pause]"))
-            if lang == "ja" and alphabet == "kanjitokana":
-                furiganas.append(((corrected_end, next_start), "[pause]"))
-        
-        blue_rect_x_pos = 0
-        blue_rectangle_dict_list = []
+        line_progressions = [
+            build_line_progression(segment, font_metrics, is_latin)
+            for segment in segments
+        ]
+
         mapping_index = 0
-        # For every line, calculate blue rectangle position and populate furiganas
-        for i, segment in enumerate(segments):
-            start = segment['start']
-            end = segment['end']
-            text = segment['text']
-
-            # Set blue rectangle back to the left at the beginning of each segment
-            blue_rect_x_pos = base_position[0]
-
-            next_segment_exists = i < len(segments) - 1
-            next_segment = None
-            duration_before_next = 0
-            if next_segment_exists:
-                next_segment = segments[i + 1]
-                duration_before_next = next_segment['start'] - end
-
-            # Change end to start of next segment if it's too close, otherwise add 3 seconds
-            if next_segment_exists and duration_before_next < 3:
-                end = next_segment['start']
-            else:
-                end += 3
-
-            # Calculate blue rectangle position
-            words = segment['words']
-            for j, word in enumerate(words):
-                word_start = word['start']
-                word_end = word['end']
-                word_length = len(word['text'])
-                
-                new_x = blue_rect_x_pos + word_length * char_font_size * (1 if lang == "ja" and alphabet == "kanjitokana" else 1) # TODO: Fix latin characters rectangle speed
-                new_pos = generate_blue_rectangle_movement_dict(blue_rect_x_pos, new_x, word_start, word_end)
-                blue_rectangle_dict_list.append(new_pos)
-                blue_rect_x_pos = new_x
-
-            # Add furiganas to list if there are in current line of lyrics
-            if lang == "ja" and alphabet == "kanjitokana":
+        line_furigana_texts = []
+        furigana_font_sizes = {}
+        if has_furigana:
+            for segment in segments:
                 line_furiganas = ""
                 spaces_to_remove = 0
                 chars_to_skip = 0
-                for i, char in enumerate(text):
-                    if(mapping_index >= len(kanji_list) or mapping_index >= len(furigana_list)):
+                for char in segment["text"]:
+                    if mapping_index >= len(kanji_list) or mapping_index >= len(furigana_list):
                         break
                     if chars_to_skip == 0 and 0x4E00 <= ord(char) <= 0x9FBF and char in kanji_list[mapping_index]:
                         line_furiganas += furigana_list[mapping_index]
@@ -681,15 +697,51 @@ def render_audio():
                         elif spaces_to_remove >= 2:
                             spaces_to_remove -= 2
 
-                furiganas.append(((start, end), line_furiganas))
+                line_furigana_texts.append(line_furiganas)
 
-        # Create the subtitles
-        subs_generator = lambda txt: TextClip(txt, font=font, fontsize=font_size, color='white', stroke_color=('white' if txt == "[pause]" else 'black'), stroke_width=2.5, size=(video_size[0] - base_position[0], font_height), align='West', method='caption', bg_color='white')
-        subtitles = SubtitlesClip(subs, subs_generator).to_mask()
+            for index, line_furigana in enumerate(line_furigana_texts):
+                position = base_position if index % 2 == 0 else bottom_position
+                available_width = video_size[0] - position[0] - 4
+                fitted_size, _ = fit_furigana_text(
+                    line_furigana,
+                    font,
+                    font_size // 2,
+                    available_width,
+                )
+                current_size = furigana_font_sizes.get(line_furigana)
+                furigana_font_sizes[line_furigana] = (
+                    fitted_size
+                    if current_size is None
+                    else min(current_size, fitted_size)
+                )
 
-        # Create the next subtitles
-        next_subs = lambda txt: TextClip(txt, font=font, fontsize=font_size, color='white', stroke_color='black', stroke_width=2.5, size=(video_size[0] - base_position[0] + font_height, font_height), align='West', method='caption', bg_color='white')
-        next_subtitles = SubtitlesClip(next_line, next_subs).set_position((base_position[0] + font_height, base_position[1] + 80))
+            for index, line_furigana in enumerate(line_furigana_texts):
+                fitted_font = ImageFont.truetype(
+                    font, furigana_font_sizes[line_furigana]
+                )
+                furigana_width = fitted_font.getlength(line_furigana)
+                extend_line_progression(
+                    line_progressions[index], furigana_width
+                )
+
+        promotion_times = [line_progressions[0]["start"]]
+        promotion_times.extend(
+            line_promotion_time(line) for line in line_progressions[1:]
+        )
+
+        line_display_intervals = []
+        for index in range(len(segments)):
+            display_start = (
+                promotion_times[0]
+                if index < 2
+                else promotion_times[index - 1]
+            )
+            display_end = (
+                promotion_times[index + 1]
+                if index + 1 < len(segments)
+                else audio_duration
+            )
+            line_display_intervals.append((display_start, display_end))
 
         # Create translated subtitles
         translated_subtitles = None
@@ -697,37 +749,34 @@ def render_audio():
             translated_subs_generator = lambda txt: TextClip(txt, font=font_translated, fontsize=font_size_translated, color='white', stroke_color=('white' if txt == "[pause]" else 'black'), stroke_width=1.5, align='West', method='label', bg_color='white')
             translated_subtitles = SubtitlesClip(translatedSubs, translated_subs_generator).set_position(("center", "top"))
 
-        # Create the furigana subtitles
-        if lang == "ja" and alphabet == "kanjitokana":
-            furi_generator = lambda txt: TextClip(txt, font=font, fontsize=font_size // 2, color='white', stroke_color=('white' if txt == "[pause]" else 'black'), stroke_width=1.25, size=(video_size[0] - base_position[0], font_height // 2), align='West', method='caption', bg_color='white')
-            furigana_subtitles = SubtitlesClip(furiganas, furi_generator).to_mask()
-
-        # Black background displayed behind the blue rectangle
-        black_background = ColorClip(video_size, color=(0, 0, 0)).set_duration(audio_duration)
-
-        # Render blue rectangle
-        blue_rect_frames = render_blue_rectangle(blue_rectangle_dict_list, base_position, audio_duration, fps, video_size, font_height)
-        blue_rect = ImageSequenceClip(blue_rect_frames, fps=fps)
-
-        # Apply mask to white rectangle
-        white_rect = ColorClip(video_size, color=(255, 255, 255)).set_duration(audio_duration)
-        white_rect_with_subs = white_rect.set_mask(subtitles).set_position(base_position)
-        if lang == "ja" and alphabet == "kanjitokana":
-            white_rect_with_furigana = white_rect.set_mask(furigana_subtitles).set_position((base_position[0], base_position[1] - font_height // 2))
-
-        # Draw white rectangles to mask the blue rectangle
-        top_white_rect = ColorClip((video_size[0], video_size[1] // 2 - (font_height // 2 if lang == "ja" and alphabet == "kanjitokana" else 0)), color=(255, 255, 255)).set_duration(audio_duration)
-        left_white_rect = ColorClip((left_margin, font_height + font_height // 2), color=(255, 255, 255)).set_duration(audio_duration).set_position((0, video_size[1] // 2 - font_height // 2))
-        bottom_white_rect = ColorClip((video_size[0], video_size[1] // 2 - font_height), color=(255, 255, 255)).set_duration(audio_duration).set_position((0, video_size[1] // 2 + font_height))
-
-        # Load audio file
-        audio = AudioFileClip(inst_filepath)
-        clips = [black_background, blue_rect, white_rect_with_subs]
-        
-        if lang == "ja" and alphabet == "kanjitokana":
-            clips.append(white_rect_with_furigana)
-        
-        clips += [top_white_rect, left_white_rect, bottom_white_rect, next_subtitles]
+        white_background = ColorClip(video_size, color=(255, 255, 255)).with_duration(audio_duration)
+        clips = [white_background]
+        for index, segment in enumerate(segments):
+            position = base_position if index % 2 == 0 else bottom_position
+            clips.extend(create_progressive_text_clips(
+                segment["text"],
+                font,
+                font_size,
+                font_height,
+                video_size[0],
+                position,
+                line_progressions[index],
+                line_display_intervals[index],
+                stroke_width=2,
+            ))
+            if has_furigana and line_furigana_texts[index]:
+                furigana_font_size = furigana_font_sizes[line_furigana_texts[index]]
+                clips.extend(create_progressive_text_clips(
+                    line_furigana_texts[index],
+                    font,
+                    furigana_font_size,
+                    furigana_height,
+                    video_size[0],
+                    (position[0], position[1] - furigana_height),
+                    line_progressions[index],
+                    line_display_intervals[index],
+                    stroke_width=1,
+                ))
 
         if translated_subtitles != None:
             clips.append(translated_subtitles)
