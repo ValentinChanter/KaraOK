@@ -269,6 +269,12 @@ def get_sudachi_tokenizer():
     global _sudachi_tokenizer
     if _sudachi_tokenizer is None:
         _sudachi_tokenizer = Dictionary(dict='core').create()
+    return _sudachi_tokenizer
+
+
+# Function to create 2 lists, one with the kanji and one with the furigana. They're matched by index.
+def get_furigana_mapping(text):
+    tokenizer = get_sudachi_tokenizer()
 
     kanji_list = []
     furigana_list = []
@@ -464,44 +470,130 @@ def build_line_progression(segment, font_metrics, is_latin):
         "words": word_progressions,
     }
 
-def render_blue_rectangle(rect_dict_list, base_position, duration, fps, video_size, font_height=80):
-    frames = []
-    current_dict_index = 0
-    for i in range(int(duration * fps)):
-        start = rect_dict_list[current_dict_index]["start"]
-        end = rect_dict_list[current_dict_index]["end"]
-        old_x = rect_dict_list[current_dict_index]["old_x"]
-        new_x = rect_dict_list[current_dict_index]["new_x"]
-        is_last = current_dict_index == len(rect_dict_list) - 1
+def line_progress_at_time(line, current_time):
+    progress = 0
+    for word in line["words"]:
+        if current_time < word["start"]:
+            break
+        if word["start"] <= current_time < word["end"]:
+            word_duration = word["end"] - word["start"]
+            if word_duration <= 0:
+                return word["old_x"]
+            progress = np.interp(
+                current_time,
+                [word["start"], word["end"]],
+                [word["old_x"], word["new_x"]],
+            )
+            break
+        progress = word["new_x"]
+    return progress
 
-        curr_time = i / float(fps)
+def line_promotion_time(line, fraction=1 / 3):
+    target_x = line["width"] * fraction
+    for word in line["words"]:
+        if word["new_x"] >= target_x:
+            word_width = word["new_x"] - word["old_x"]
+            word_duration = word["end"] - word["start"]
+            if word_width <= 0 or word_duration <= 0:
+                return word["end"]
+            word_fraction = (target_x - word["old_x"]) / word_width
+            return word["start"] + word_duration * word_fraction
+    return line["end"]
 
-        if curr_time >= end and not is_last:
-            current_dict_index += 1
+def fit_furigana_text(text, font_path, preferred_size, max_width):
+    font_size = preferred_size
+    while font_size > 1:
+        width = ImageFont.truetype(font_path, font_size).getlength(text)
+        if width <= max_width:
+            return font_size, width
+        font_size -= 1
+    return font_size, ImageFont.truetype(font_path, font_size).getlength(text)
 
-        # If the frame is within the current segment, interpolate the x position between the old and new x
-        if start <= curr_time <= end:
-            x = np.interp(curr_time, [start, end], [old_x, new_x])
-        # If the frame is between a start and end, set x to latest new_x
-        elif current_dict_index > 0:
-            x = rect_dict_list[current_dict_index - (0 if is_last else 1)]["new_x"]
-        # If the frame is at the beginning of the video, set x to 0
-        else:
-            x = 0
+def extend_line_progression(line, target_width):
+    extra_width = target_width - line["width"]
+    if extra_width > 0 and line["words"]:
+        line["words"][-1]["new_x"] += extra_width
+        line["width"] = target_width
 
-        # Fill the frame with the blue rectangle from x = base_pos[0] to x = the calculated position and y = base_position[1] to y = base_position[1] + font_height
-        frame = np.zeros((video_size[1], video_size[0], 3), dtype=np.uint8)
-        frame[base_position[1] - font_height // 2:base_position[1] + font_height, base_position[0]:int(x)] = [0, 0, 255]
-        frames.append(frame)
+def create_progress_mask(glyph_mask, line, display_start, display_duration):
+    def make_frame(current_time):
+        progress = line_progress_at_time(line, display_start + current_time)
+        visible_width = max(0, min(glyph_mask.shape[1], int(progress)))
+        mask = np.zeros_like(glyph_mask)
+        mask[:, :visible_width] = glyph_mask[:, :visible_width]
+        return mask
 
-    return frames
+    return VideoClip(
+        frame_function=make_frame,
+        is_mask=True,
+        duration=display_duration,
+    )
 
-@render.route('/api/render', methods=['POST'])
-def render_audio():
-    alphabet = request.form.get('alphabet')
-    translation_lang = request.form.get('translation')
-    base_filename = request.form.get('base_filename')
-    inst_filename = request.form.get('inst_filename')
+
+def create_progressive_text_clips(
+    text,
+    font,
+    font_size,
+    font_height,
+    video_width,
+    position,
+    line,
+    display_interval,
+    stroke_width,
+):
+    display_start, display_end = display_interval
+    if not text or display_end <= display_start:
+        return []
+
+    x, y = position
+    clip_size = (video_width - x, font_height)
+    duration = display_end - display_start
+    text_options = {
+        "text": text,
+        "font": font,
+        "font_size": font_size,
+        "size": clip_size,
+        "text_align": "left",
+        "horizontal_align": "left",
+        "method": "caption",
+    }
+
+    shadow = TextClip(
+        **text_options,
+        color="#172033",
+        stroke_width=0,
+    ).with_opacity(0.12).with_position((x + 1, y + 2))
+    shadow = shadow.with_start(display_start).with_end(display_end)
+
+    base = TextClip(
+        **text_options,
+        color="#263244",
+        stroke_color="#263244",
+        stroke_width=stroke_width,
+    ).with_position(position)
+    base = base.with_start(display_start).with_end(display_end)
+
+    active = TextClip(
+        **text_options,
+        color="#2F66E9",
+        stroke_width=0,
+    )
+    progress_mask = create_progress_mask(
+        active.mask.get_frame(0),
+        line,
+        display_start,
+        duration,
+    )
+    active = active.with_mask(progress_mask).with_position(position)
+    active = active.with_start(display_start).with_end(display_end)
+
+    return [shadow, base, active]
+
+class EmptyTranscriptionError(ValueError):
+    pass
+
+
+def render_video(alphabet, translation_lang, base_filename, inst_filename, transcription_filename):
     inst_filepath = os.path.join(tmp_folder, inst_filename)
 
     transcription_filename = request.form.get('transcription')
