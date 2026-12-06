@@ -6,23 +6,18 @@ import Image from "next/image"
 const Home = () => {
   const [file, setFile] = useState<File | null>(null);
   const [musicLink, setMusicLink] = useState<string>('');
-  const [modelFilename, setModelFilename] = useState<string>('UVR_MDXNET_KARA_2.onnx');
+  const [modelFilename, setModelFilename] = useState<string>('bs_roformer_karaoke_frazer_becruily.ckpt');
   const [message, setMessage] = useState<string>('');
   const [processing, setProcessing] = useState<boolean>(false);
   const [alphabet, setAlphabet] = useState<string>('kanjitokana');
   const [translation, setTranslation] = useState<string>('null');
-  const [loadingProgress, setLoadingProgress] = useState<number>(0);
   const [currentStep, setCurrentStep] = useState<number>(0);
   const [completedSteps, setCompletedSteps] = useState<number>(0);
   const [jobStage, setJobStage] = useState<string>('');
   const [audioOutput, setAudioOutput] = useState<string>('');
 
-  const loadingBarRefreshRate = 30
-  const loadingBarMs = 1000 / loadingBarRefreshRate
-
   const resetStates = () => {
     setProcessing(false);
-    setLoadingProgress(0);
     setCurrentStep(0);
     setCompletedSteps(0);
     setJobStage('');
@@ -45,6 +40,8 @@ const Home = () => {
     if (musicLink.length > 0) separationForm.append('musicLink', musicLink);
     else if (file) separationForm.append('file', file);
     separationForm.append('model_filename', modelFilename);
+    separationForm.append('alphabet', alphabet);
+    separationForm.append('translation', translation);
 
     try {
       setProcessing(true);
@@ -125,8 +122,8 @@ const Home = () => {
               <div className='mx-4 shadow-md px-8 py-4 rounded-lg flex flex-row justify-between mb-2'>
                 <label htmlFor="model" className='text-lg font-semibold'>2. Choose an instrumental</label>
                 <select className="p-2 rounded-md bg-slate-100 w-1/2" name="model" id="model" value={modelFilename} onChange={(e) => setModelFilename(e.target.value)}>
-                    <option value="UVR_MDXNET_KARA_2.onnx">Instrumental with back vocals</option>
-                    <option value="UVR-MDX-NET-Inst_HQ_3.onnx">Instrumental only</option>
+                    <option value="bs_roformer_karaoke_frazer_becruily.ckpt">Instrumental with back vocals</option>
+                    <option value="model_bs_roformer_ep_317_sdr_12.9755.ckpt">Instrumental only</option>
                 </select>
               </div>
               <div className='mx-4 shadow-md px-8 py-4 rounded-lg flex flex-row justify-between mb-2'>
