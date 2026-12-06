@@ -265,15 +265,14 @@ def remove_spaces_ja(segments):
     
     return new_segments
 
-# Function to create 2 lists, one with the kanji and one with the furigana. They're matched by index.
-def get_furigana_mapping(text):
+def get_sudachi_tokenizer():
     global _sudachi_tokenizer
     if _sudachi_tokenizer is None:
         _sudachi_tokenizer = Dictionary(dict='core').create()
 
     kanji_list = []
     furigana_list = []
-    for token in _sudachi_tokenizer.tokenize(text):
+    for token in tokenizer.tokenize(text):
         orig = token.surface()
         reading = ''.join(
             chr(ord(char) - 0x60)
@@ -459,10 +458,10 @@ def build_line_progression(segment, font_metrics, is_latin):
         current_x = next_x
 
     return {
-        "start": float(start),
-        "end": float(end),
-        "old_x": old_x,
-        "new_x": new_x
+        "start": segment["start"],
+        "end": segment["end"],
+        "width": current_x,
+        "words": word_progressions,
     }
 
 def render_blue_rectangle(rect_dict_list, base_position, duration, fps, video_size, font_height=80):
