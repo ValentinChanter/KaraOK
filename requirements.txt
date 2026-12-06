@@ -5,6 +5,9 @@ whisper-timestamped
 numpy
 torch
 pykakasi
+# SudachiPy 0.7 is unstable; pin the compatible 0.6 dictionary format.
+SudachiPy==0.6.9
+SudachiDict-core==20251022
 moviepy>=2,<3
 yt-dlp
 googletrans

@@ -19,6 +19,10 @@ The website is made with [Next.js](https://nextjs.org/) for the frontend, [Flask
 
 Audio separation uses deep neural networks with [audio-separator](https://pypi.org/project/audio-separator/) and vocals are converted to real-time lyrics with [whisper-timestamped](https://github.com/linto-ai/whisper-timestamped).
 
+Japanese furigana and romaji use SudachiPy's core dictionary for context-aware readings. Pykakasi converts Sudachi's kana readings to Hepburn romaji and supplies a fallback only when Sudachi has no reading. This improves common word and compound readings, but cannot guarantee the intended reading of every sung or poetic lyric.
+
+Processing runs as a background job; the frontend polls the API for the current stage and completed stages rather than estimating progress from elapsed time. Job state is in memory, completed jobs expire after one hour, and records are capped at 100, so multi-worker deployments need shared job storage for reliable polling.
+
 ## Requirements
 
 Requires Node.js 20.9 or later, pnpm 9.3.0, and Python 3.10 or later. The current frontend and renderer checks were run with Node v22.14.0 and Python 3.12.0.

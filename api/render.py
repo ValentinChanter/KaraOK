@@ -9,6 +9,7 @@ import librosa
 import pykakasi
 from moviepy.editor import TextClip, CompositeVideoClip, AudioFileClip, ColorClip, ImageSequenceClip
 from moviepy.video.tools.subtitles import SubtitlesClip
+from sudachipy import Dictionary
 
 from googletrans import Translator
 
@@ -19,7 +20,10 @@ CORS(render)  # Enable CORS for cross-origin requests from the Next.js front end
 output_folder = 'output/'
 tmp_folder = os.path.join(output_folder, 'tmp/')
 public_folder = 'public/'
-public_output_folder = os.path.join(public_folder, 'output/')
+
+JAPANESE_PAUSE_GAP_SECONDS = 0.6
+DEFAULT_JAPANESE_LINE_CHARACTERS = 12
+_sudachi_tokenizer = None
 
 # Function to split big sentences in latin languages
 def split_text(segments, lang):
@@ -223,28 +227,197 @@ def remove_spaces_ja(segments):
 
 # Function to create 2 lists, one with the kanji and one with the furigana. They're matched by index.
 def get_furigana_mapping(text):
-    # Initialize kakasi for kanji to furigana conversion
-    kks = pykakasi.kakasi()
+    global _sudachi_tokenizer
+    if _sudachi_tokenizer is None:
+        _sudachi_tokenizer = Dictionary(dict='core').create()
 
     kanji_list = []
     furigana_list = []
-    result = kks.convert(text)
+    for token in _sudachi_tokenizer.tokenize(text):
+        orig = token.surface()
+        reading = ''.join(
+            chr(ord(char) - 0x60)
+            if '\u30a1' <= char <= '\u30f6'
+            else char
+            for char in token.reading_form()
+        )
+        if not reading or reading == '*' or not any(
+            '\u4e00' <= char <= '\u9fff' for char in orig
+        ):
+            continue
 
-    for item in result:
-        orig = item['orig']
-        kata = item['kana']
-        hira = item['hira']
-        if orig != hira and orig != kata:
-            while orig[-1] == hira[-1]:
-                orig = orig[:-1]
-                hira = hira[:-1]
-            kanji_list.append(orig)
-            furigana_list.append(hira)
+        prefix = 0
+        while (
+            prefix < len(orig)
+            and prefix < len(reading)
+            and orig[prefix] == reading[prefix]
+            and '\u3040' <= orig[prefix] <= '\u309f'
+        ):
+            prefix += 1
+
+        suffix = 0
+        while (
+            suffix < len(orig) - prefix
+            and suffix < len(reading) - prefix
+            and orig[-suffix - 1] == reading[-suffix - 1]
+            and '\u3040' <= orig[-suffix - 1] <= '\u309f'
+        ):
+            suffix += 1
+
+        kanji_text = orig[prefix:len(orig) - suffix if suffix else len(orig)]
+        furigana = reading[prefix:len(reading) - suffix if suffix else len(reading)]
+        if kanji_text and furigana:
+            kanji_list.append(kanji_text)
+            furigana_list.append(furigana)
 
     return [kanji_list, furigana_list]
 
-# Utility to create a dictionary for the blue rectangle movement
-def generate_blue_rectangle_movement_dict(old_x, new_x, start, end):
+
+def convert_japanese_segments_to_romaji(segments):
+    tokenizer = get_sudachi_tokenizer()
+    kakasi = pykakasi.kakasi()
+
+    for segment in segments:
+        source_characters = []
+        for word in segment["words"]:
+            word_text = word["text"]
+            duration = word["end"] - word["start"]
+            for index, character in enumerate(word_text):
+                source_characters.append({
+                    "text": character,
+                    "start": word["start"] + duration * index / len(word_text),
+                    "end": word["start"] + duration * (index + 1) / len(word_text),
+                    "confidence": word.get("confidence"),
+                })
+
+        source_text = "".join(character["text"] for character in source_characters)
+        if source_text != segment["text"]:
+            raise ValueError("Japanese word timings do not match the segment text.")
+
+        character_index = 0
+        token_data = []
+        readings = []
+        total_romaji_weight = 0
+        for token in tokenizer.tokenize(source_text):
+            surface = token.surface()
+            token_characters = source_characters[
+                character_index:character_index + len(surface)
+            ]
+            if "".join(character["text"] for character in token_characters) != surface:
+                raise ValueError("Sudachi token boundaries do not match the segment text.")
+            character_index += len(surface)
+
+            reading = token.reading_form()
+            if not reading or reading == "*":
+                reading = surface
+            token_romaji = "".join(
+                item["hepburn"] for item in kakasi.convert(reading)
+            )
+            weight = max(len(token_romaji), 1)
+            total_romaji_weight += weight
+            readings.append(reading)
+            token_data.append({
+                "characters": token_characters,
+                "weight": weight,
+                "source_length": len(surface),
+            })
+
+        if character_index != len(source_characters):
+            raise ValueError("Sudachi did not consume all segment characters.")
+
+        romaji_text = "".join(
+            item["hepburn"]
+            for item in kakasi.convert("".join(readings))
+        )
+        romaji_words = []
+        character_index = 0
+        cumulative_weight = 0
+        for index, token in enumerate(token_data):
+            cumulative_weight += token["weight"]
+            end_index = (
+                len(romaji_text)
+                if index == len(token_data) - 1
+                else round(
+                    len(romaji_text) * cumulative_weight / total_romaji_weight
+                )
+            )
+            token_romaji = romaji_text[character_index:end_index]
+            character_index = end_index
+            token_characters = token["characters"]
+            if not token_romaji or not token_characters:
+                continue
+
+            romaji_word = {
+                "start": token_characters[0]["start"],
+                "end": token_characters[-1]["end"],
+                "text": token_romaji,
+                "source_length": token["source_length"],
+            }
+            if token_characters[0]["confidence"] is not None:
+                romaji_word["confidence"] = token_characters[0]["confidence"]
+            romaji_words.append(romaji_word)
+
+        segment["text"] = romaji_text
+        segment["words"] = romaji_words
+
+
+def split_romaji_segments(segments):
+    line_limit = DEFAULT_JAPANESE_LINE_CHARACTERS
+    new_segments = []
+    segment_id = 0
+
+    for segment in segments:
+        current_words = []
+        current_source_length = 0
+
+        def append_segment():
+            nonlocal segment_id, current_words, current_source_length
+            if not current_words:
+                return
+            new_segments.append({
+                **segment,
+                "id": segment_id,
+                "start": current_words[0]["start"],
+                "end": current_words[-1]["end"],
+                "text": "".join(word["text"] for word in current_words),
+                "words": current_words,
+            })
+            segment_id += 1
+            current_words = []
+            current_source_length = 0
+
+        for word in segment["words"]:
+            source_length = word["source_length"]
+            if (
+                current_words
+                and current_source_length + source_length > line_limit
+            ):
+                append_segment()
+            current_words.append(word)
+            current_source_length += source_length
+
+        append_segment()
+
+    return new_segments
+
+
+def build_line_progression(segment, font_metrics, is_latin):
+    word_progressions = []
+    current_x = 0
+    words = segment["words"]
+    for index, word in enumerate(words):
+        word_width = font_metrics.getlength(word["text"])
+        if is_latin and index < len(words) - 1:
+            word_width += font_metrics.getlength(" ")
+        next_x = current_x + word_width
+        word_progressions.append({
+            "start": word["start"],
+            "end": word["end"],
+            "old_x": current_x,
+            "new_x": next_x,
+        })
+        current_x = next_x
+
     return {
         "start": float(start),
         "end": float(end),
