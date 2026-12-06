@@ -1,18 +1,18 @@
 import json
 import os
+import tempfile
 import time
 from flask import request, jsonify, Blueprint
 from flask_cors import CORS
 
 import numpy as np
 import pykakasi
-from moviepy.editor import TextClip, CompositeVideoClip, AudioFileClip, ColorClip, ImageSequenceClip
+from PIL import ImageFont
+from moviepy import TextClip, CompositeVideoClip, AudioFileClip, ColorClip, VideoClip
 from moviepy.video.tools.subtitles import SubtitlesClip
 from sudachipy import Dictionary
 
 from googletrans import Translator
-
-import unicodedata
 
 render = Blueprint("render", __name__)
 CORS(render)  # Enable CORS for cross-origin requests from the Next.js front end
@@ -246,7 +246,6 @@ def split_text_spaces_1_ja(segments):
 
 def remove_spaces_ja(segments):
     new_segments = []
-    
     for segment in segments:
         words = [
             {**word, "text": "".join(word["text"].split())}
@@ -262,7 +261,6 @@ def remove_spaces_ja(segments):
             "text": "".join(word["text"] for word in words),
             "words": words,
         })
-    
     return new_segments
 
 def get_sudachi_tokenizer():
@@ -595,10 +593,11 @@ class EmptyTranscriptionError(ValueError):
 
 def render_video(alphabet, translation_lang, base_filename, inst_filename, transcription_filename):
     inst_filepath = os.path.join(tmp_folder, inst_filename)
-
-    transcription_filename = request.form.get('transcription')
     transcription_filepath = os.path.join(tmp_folder, transcription_filename)
 
+    audio = None
+    final_video = None
+    temp_audio_filepath = None
     try:
         video_start = time.time()
         with open(transcription_filepath, 'r', encoding="utf-8") as f:
@@ -624,22 +623,30 @@ def render_video(alphabet, translation_lang, base_filename, inst_filename, trans
         is_latin = lang == "en" or lang == "es" or lang == "fr" or lang == "de" or lang == "it" or lang == "pt"
 
         # Font name (monospace)
-        font = 'Consolas'
-        font_translated = 'Meiryo-&-Meiryo-Italic-&-Meiryo-UI-&-Meiryo-UI-Italic'
+        fonts_folder = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+        font = os.path.join(fonts_folder, "consola.ttf")
+        font_translated = os.path.join(fonts_folder, "meiryo.ttc")
         if lang == "ja" and alphabet == "kanjitokana":
-            font = 'Meiryo-&-Meiryo-Italic-&-Meiryo-UI-&-Meiryo-UI-Italic'
+            font = font_translated
         font_size = 60 if lang == "ja" and alphabet == "kanjitokana" else 50
         font_size_translated = 40
-        char_font_size = font_size if lang == "ja" and alphabet == "kanjitokana" else font_size * 34 / 60
-        font_height = 80
+        font_height = font_size + 30
+        font_metrics = ImageFont.truetype(font, font_size)
         spaces_between_kana = 3
 
         left_margin = 100
-        base_position = (left_margin, video_size[1] // 2)
+        has_furigana = lang == "ja" and alphabet == "kanjitokana"
+        furigana_height = font_height // 2 if has_furigana else 0
+        line_gap = 10
+        total_line_height = 2 * (font_height + furigana_height) + line_gap
+        top_row_y = (video_size[1] - total_line_height) // 2
+        base_position = (left_margin, top_row_y + furigana_height)
+        bottom_position = (
+            left_margin + font_height,
+            base_position[1] + font_height + furigana_height + line_gap,
+        )
         kanji_list = []
         furigana_list = []
-
-        segments = transcription_result['segments']
 
         if lang == "ja":
             segments = split_text_spaces_1_ja(segments)
@@ -654,71 +661,6 @@ def render_video(alphabet, translation_lang, base_filename, inst_filename, trans
 
             if alphabet == "kanjitokana":
                 kanji_list, furigana_list = get_furigana_mapping(transcription_result["text"])
-            if alphabet == "romaji":
-                kks = pykakasi.kakasi()
-                for segment in segments:
-                    result = kks.convert(segment["text"])
-                    text_list = [item["hepburn"] for item in result]
-                    tr_text_without_spaces = "".join(text_list)
-
-                    acc_text = []
-                    acc_start = 0
-                    words = []
-                    for i, w in enumerate(segment["words"]):
-                        curr_word = ""
-                        for j, c in enumerate(w["text"]):
-                            acc_res = kks.convert("".join(acc_text) + c)
-                            curr_res = kks.convert(c)
-                            acc_romaji = acc_res[0]["hepburn"]
-                            curr_romaji = curr_res[0]["hepburn"]
-
-                            already_appended = False
-
-                            if tr_text_without_spaces.startswith(acc_romaji):
-                                tr_text_without_spaces = tr_text_without_spaces[len(acc_romaji):]
-
-                                if len(acc_text) > 0:
-                                    if 0x4E00 <= ord(c) <= 0x9FBF: # If word with multiple kanjis
-                                        words.append({
-                                            "start": acc_start,
-                                            "end": w["end"],
-                                            "text": acc_romaji,
-                                            "confidence": w["confidence"],
-                                        })
-
-                                        already_appended = True
-                                    else:
-                                        words.append({
-                                            "start": acc_start,
-                                            "end": w["start"],
-                                            "text": acc_romaji.split(curr_romaji)[0],
-                                            "confidence": w["confidence"],
-                                        })
-
-                                    acc_text = []
-                                
-                                if j == len(w["text"]) - 1 and not already_appended: # If last character of word and not already appended
-                                    words.append({
-                                        "start": w["start"],
-                                        "end": w["end"],
-                                        "text": curr_word + curr_romaji,
-                                        "confidence": w["confidence"],
-                                    })
-
-                                else:
-                                    curr_word += curr_romaji
-
-                                acc_text = []
-                            else:
-                                if len(acc_text) == 0:
-                                    acc_start = w["start"]
-                                acc_text.append(c)
-
-                    segment["text"] = "".join(text_list)
-                    segment["words"] = words
-
-                    # Using this method, single kanji read differently when paired with another kanji will be read differently.
-                    # Fix this by creat""ing a romaji mapping through furigana mapping and converting furigana to romaji (can limit it to words that are more than 2 kanji long)
 
         # Split big sentences in latin languages
         if is_latin:
@@ -742,8 +684,6 @@ def render_video(alphabet, translation_lang, base_filename, inst_filename, trans
             next_start = segments[i + 1]['start'] if i + 1 < len(segments) else audio_duration
             corrected_end = end + 3 if next_start - end >= 3 else next_start
 
-            subs.append(((start, corrected_end), text))
-
             if doTranslation:
                 translatedSubs.append(((start, corrected_end), translator.translate(text, dest=translation_lang).text))
 
@@ -765,17 +705,14 @@ def render_video(alphabet, translation_lang, base_filename, inst_filename, trans
                         break
                     if chars_to_skip == 0 and 0x4E00 <= ord(char) <= 0x9FBF and char in kanji_list[mapping_index]:
                         line_furiganas += furigana_list[mapping_index]
-
                         chars_to_skip = len(kanji_list[mapping_index]) - 1
                         spaces_to_remove += len(furigana_list[mapping_index]) - 2
 
                         if spaces_to_remove < 0:
                             line_furiganas += " " * (spaces_between_kana * abs(spaces_to_remove))
-                            
                             spaces_to_remove = 0
 
                         mapping_index += 1
-
                     else:
                         if chars_to_skip > 0:
                             chars_to_skip -= 1
@@ -837,8 +774,8 @@ def render_video(alphabet, translation_lang, base_filename, inst_filename, trans
         # Create translated subtitles
         translated_subtitles = None
         if doTranslation:
-            translated_subs_generator = lambda txt: TextClip(txt, font=font_translated, fontsize=font_size_translated, color='white', stroke_color=('white' if txt == "[pause]" else 'black'), stroke_width=1.5, align='West', method='label', bg_color='white')
-            translated_subtitles = SubtitlesClip(translatedSubs, translated_subs_generator).set_position(("center", "top"))
+            translated_subs_generator = lambda txt: TextClip(text=txt, font=font_translated, font_size=font_size_translated, color=("white" if txt == "[pause]" else "#263244"), stroke_width=0, text_align='left', method='label')
+            translated_subtitles = SubtitlesClip(translatedSubs, make_textclip=translated_subs_generator).with_position(("center", "top"))
 
         white_background = ColorClip(video_size, color=(255, 255, 255)).with_duration(audio_duration)
         clips = [white_background]
@@ -869,22 +806,69 @@ def render_video(alphabet, translation_lang, base_filename, inst_filename, trans
                     stroke_width=1,
                 ))
 
-        if translated_subtitles != None:
+        if translated_subtitles is not None:
             clips.append(translated_subtitles)
-            
-        final_video = CompositeVideoClip(clips, size=video_size).set_duration(audio_duration).set_audio(audio)
+
+        final_video = (
+            CompositeVideoClip(clips, size=video_size)
+            .with_duration(audio_duration)
+            .with_audio(audio)
+        )
 
         # Save the final video
         video_filename = f"{base_filename}.mp4"
         video_filepath = os.path.join(output_folder, video_filename)
         public_video_filepath = os.path.join(public_folder, video_filepath)
-        final_video.write_videofile(public_video_filepath, fps=fps, codec='libx264', audio_codec='aac', preset='veryfast')
+        with tempfile.NamedTemporaryFile(suffix=".m4a", delete=False) as temp_audio:
+            temp_audio_filepath = temp_audio.name
+        final_video.write_videofile(
+            public_video_filepath,
+            fps=fps,
+            codec='libx264',
+            audio_codec='aac',
+            preset='veryfast',
+            temp_audiofile=temp_audio_filepath,
+            remove_temp=False,
+        )
 
         video_end = time.time()
 
-        return jsonify({
+        return {
             'video': video_filepath,
             'render_time': video_end - video_start
-        }), 200
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+        }
+    finally:
+        try:
+            if final_video is not None:
+                final_video.close()
+        finally:
+            try:
+                if audio is not None:
+                    audio.close()
+            finally:
+                if temp_audio_filepath and os.path.exists(temp_audio_filepath):
+                    os.remove(temp_audio_filepath)
+
+
+@render.route('/api/render', methods=['POST'])
+def render_audio():
+    alphabet = request.form.get('alphabet')
+    translation_lang = request.form.get('translation')
+    base_filename = request.form.get('base_filename')
+    inst_filename = request.form.get('inst_filename')
+    transcription_filename = request.form.get('transcription')
+    if not all((alphabet, translation_lang, base_filename, inst_filename, transcription_filename)):
+        return jsonify({'error': 'Required render fields are missing'}), 400
+
+    try:
+        return jsonify(render_video(
+            alphabet,
+            translation_lang,
+            base_filename,
+            inst_filename,
+            transcription_filename,
+        )), 200
+    except EmptyTranscriptionError as error:
+        return jsonify({'error': str(error)}), 422
+    except Exception as error:
+        return jsonify({'error': str(error)}), 500
