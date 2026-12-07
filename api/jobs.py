@@ -51,25 +51,52 @@ def _update_job(job_id, **updates):
     with _jobs_lock:
         job = _jobs.get(job_id)
         if job is not None:
-            job.update(updates, updated_at=time.time())
+            now = time.time()
+            step_changed = (
+                'completed_steps' in updates
+                and updates['completed_steps'] != job['completed_steps']
+            )
+            separation_started = (
+                updates.get('stage') == 'Separating audio'
+                and job['completed_steps'] == 0
+            )
+            if step_changed or separation_started:
+                updates['step_started_at'] = now
+            job.update(updates, updated_at=now)
 
 
 def _job_status(job_id):
     with _jobs_lock:
         job = _jobs.get(job_id)
+        now = time.time()
         if (
             job is not None
             and job['status'] in ('completed', 'failed')
-            and time.time() - job['updated_at'] > _retention_seconds
+            and now - job['updated_at'] > _retention_seconds
         ):
             del _jobs[job_id]
             job = None
-        return job.copy() if job is not None else None
+        if job is None:
+            return None
+
+        status = job.copy()
+        status['step_elapsed_seconds'] = max(
+            0.0,
+            now - job.get('step_started_at', job['updated_at']),
+        )
+        return status
 
 
 def _run_job(job_id, source, options):
     def report_progress(progress):
         _update_job(job_id, stage_progress=progress)
+
+    def report_transcription_stage(stage):
+        _update_job(
+            job_id,
+            stage=stage,
+            stage_progress=None,
+        )
 
     try:
         if source['type'] == 'youtube':
@@ -107,6 +134,8 @@ def _run_job(job_id, source, options):
             separation['base_filename'],
             separation['vocals_filename'],
             progress_callback=report_progress,
+            passes=options['transcription_passes'],
+            stage_callback=report_transcription_stage,
         )
 
         _update_job(
@@ -150,11 +179,22 @@ def create_job():
     model_filename = request.form.get('model_filename')
     alphabet = request.form.get('alphabet')
     translation = request.form.get('translation')
+    raw_transcription_passes = request.form.get('transcription_passes', '1')
     uploaded_file = request.files.get('file')
     music_link = request.form.get('musicLink')
 
     if not all((model_filename, alphabet, translation)):
         return jsonify({'error': 'Required processing options are missing'}), 400
+    try:
+        transcription_passes = int(raw_transcription_passes)
+    except (TypeError, ValueError):
+        return jsonify({
+            'error': 'Transcription passes must be 1, 2, or 3'
+        }), 400
+    if transcription_passes not in (1, 2, 3):
+        return jsonify({
+            'error': 'Transcription passes must be 1, 2, or 3'
+        }), 400
 
     job_id = str(uuid.uuid4())
     upload_filename = uploaded_file.filename if uploaded_file is not None else ''
@@ -175,6 +215,7 @@ def create_job():
             'stage': 'Queued',
             'completed_steps': 0,
             'stage_progress': None,
+            'step_started_at': now,
             'updated_at': now,
         }
 
@@ -196,6 +237,7 @@ def create_job():
         'model_filename': model_filename,
         'alphabet': alphabet,
         'translation': translation,
+        'transcription_passes': transcription_passes,
     }
     worker = threading.Thread(
         target=_run_job,
@@ -218,6 +260,7 @@ def get_job(job_id):
         return jsonify({'error': 'Job not found or expired'}), 404
 
     status.pop('updated_at', None)
+    status.pop('step_started_at', None)
     response = jsonify(status)
     response.headers['Cache-Control'] = 'no-store'
     return response, 200

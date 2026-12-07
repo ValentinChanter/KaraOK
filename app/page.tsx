@@ -10,18 +10,40 @@ const Home = () => {
   const [message, setMessage] = useState<string>('');
   const [processing, setProcessing] = useState<boolean>(false);
   const [alphabet, setAlphabet] = useState<string>('kanjitokana');
+  const [transcriptionPasses, setTranscriptionPasses] = useState<string>('1');
   const [translation, setTranslation] = useState<string>('null');
   const [currentStep, setCurrentStep] = useState<number>(0);
   const [completedSteps, setCompletedSteps] = useState<number>(0);
   const [stageProgress, setStageProgress] = useState<number | null>(null);
+  const [stepElapsedSeconds, setStepElapsedSeconds] = useState<number>(0);
   const [jobStage, setJobStage] = useState<string>('');
   const [audioOutput, setAudioOutput] = useState<string>('');
+
+  const formatRemainingTime = (seconds: number) => {
+    const totalSeconds = Math.max(0, Math.ceil(seconds));
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const remainingSeconds = totalSeconds % 60;
+    if (hours > 0) {
+      return `${hours}:${String(minutes).padStart(2, '0')}:${String(remainingSeconds).padStart(2, '0')}`;
+    }
+    return `${minutes}:${String(remainingSeconds).padStart(2, '0')}`;
+  };
+
+  const estimatedRemainingSeconds =
+    stageProgress !== null &&
+    stageProgress >= 5 &&
+    stageProgress < 100 &&
+    stepElapsedSeconds >= 1
+      ? stepElapsedSeconds * (100 - stageProgress) / stageProgress
+      : null;
 
   const resetStates = () => {
     setProcessing(false);
     setCurrentStep(0);
     setCompletedSteps(0);
     setStageProgress(null);
+    setStepElapsedSeconds(0);
     setJobStage('');
   }
 
@@ -43,6 +65,7 @@ const Home = () => {
     else if (file) separationForm.append('file', file);
     separationForm.append('model_filename', modelFilename);
     separationForm.append('alphabet', alphabet);
+    separationForm.append('transcription_passes', transcriptionPasses);
     separationForm.append('translation', translation);
 
     try {
@@ -51,6 +74,7 @@ const Home = () => {
       setCurrentStep(1);
       setCompletedSteps(0);
       setStageProgress(null);
+      setStepElapsedSeconds(0);
       setJobStage('Starting');
 
       const startResponse = await fetch('/api/jobs', {
@@ -77,6 +101,11 @@ const Home = () => {
           typeof status.stage_progress === 'number'
             ? status.stage_progress
             : null,
+        );
+        setStepElapsedSeconds(
+          typeof status.step_elapsed_seconds === 'number'
+            ? status.step_elapsed_seconds
+            : 0,
         );
         setCurrentStep(Math.min(status.completed_steps + 1, 3));
         setJobStage(status.stage);
@@ -146,7 +175,25 @@ const Home = () => {
               </div>
               <div className='mx-4 shadow-md px-8 py-4 rounded-lg flex flex-row justify-between mb-2'>
                 <div className='flex flex-col'>
-                  <label htmlFor="translation" className='text-lg font-semibold'>4. Choose a translation</label>
+                  <label htmlFor="transcriptionPasses" className='text-lg font-semibold'>4. Choose transcription passes</label>
+                  <p>More passes = more transcription time</p>
+                  <p className='text-sm text-gray-500'>Pass 3 is Japanese-only.</p>
+                </div>
+                <select
+                  className="p-2 rounded-md bg-slate-100 w-1/2"
+                  name="transcription_passes"
+                  id="transcriptionPasses"
+                  value={transcriptionPasses}
+                  onChange={(e) => setTranscriptionPasses(e.target.value)}
+                >
+                    <option value="1">1 pass (Qwen3-ASR)</option>
+                    <option value="2">2 passes (Qwen + Whisper Large-v3)</option>
+                    <option value="3">3 passes (Qwen + Whisper + Kotoba-Whisper)</option>
+                </select>
+              </div>
+              <div className='mx-4 shadow-md px-8 py-4 rounded-lg flex flex-row justify-between mb-2'>
+                <div className='flex flex-col'>
+                  <label htmlFor="translation" className='text-lg font-semibold'>5. Choose a translation</label>
                   <p>(optional)</p>
                 </div>
                 <select className="p-2 rounded-md bg-slate-100 w-1/2" name="translation" id="translation" value={translation} onChange={(e) => setTranslation(e.target.value)}>
@@ -198,6 +245,11 @@ const Home = () => {
               </div>
               <p className="mt-2 text-center text-sm" aria-live="polite">
                 Step {currentStep}/3: {jobStage}
+                {stageProgress === 100
+                  ? ' - finishing this step'
+                  : estimatedRemainingSeconds === null
+                  ? ' - estimating time remaining'
+                  : ` - about ${formatRemainingTime(estimatedRemainingSeconds)} left in this step`}
               </p>
             </div>
             <div className={`mx-4 mt-6 flex flex-row justify-center rounded-full shadow-lg bg-[#ffdc5e]${audioOutput ? "" : " hidden"}`}>
