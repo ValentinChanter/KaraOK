@@ -21,6 +21,10 @@
 /public/output/*
 !/public/output/.gitkeep
 
+# Local emotion background videos
+/emotions/*/*
+!/emotions/*/.gitkeep
+
 # testing
 /coverage
 

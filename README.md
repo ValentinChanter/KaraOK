@@ -23,6 +23,8 @@ Japanese furigana and romaji use SudachiPy's core dictionary for context-aware r
 
 Processing runs as a background job; the frontend polls the API for the current stage and library-reported progress. Job state is in memory, completed jobs expire after one hour, and records are capped at 100, so multi-worker deployments need shared job storage for reliable polling.
 
+Optional local background footage can be placed in the category folders under [`emotions/`](./emotions/README.md). Lyrics are matched against a lightweight local keyword list to choose the closest category. If no supported videos are available, the renderer uses its white background.
+
 ## Requirements
 
 Requires Node.js 20.9 or later, pnpm 9.3.0, and Python 3.10 or later. The current frontend and renderer checks were run with Node v22.14.0 and Python 3.12.0.

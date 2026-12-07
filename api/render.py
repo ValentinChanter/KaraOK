@@ -1,7 +1,11 @@
 import json
 import os
+import random
+import re
 import tempfile
 import time
+import unicodedata
+from pathlib import Path
 from typing import Callable
 from flask import request, jsonify, Blueprint
 from flask_cors import CORS
@@ -9,7 +13,15 @@ from flask_cors import CORS
 import numpy as np
 import pykakasi
 from PIL import ImageFont
-from moviepy import TextClip, CompositeVideoClip, AudioFileClip, ColorClip, VideoClip
+from moviepy import (
+    TextClip,
+    CompositeVideoClip,
+    AudioFileClip,
+    ColorClip,
+    VideoClip,
+    VideoFileClip,
+    vfx,
+)
 from moviepy.video.tools.subtitles import SubtitlesClip
 from proglog import TqdmProgressBarLogger
 from sudachipy import Dictionary
@@ -25,6 +37,132 @@ public_folder = 'public/'
 JAPANESE_PAUSE_GAP_SECONDS = 0.6
 DEFAULT_JAPANESE_LINE_CHARACTERS = 12
 _sudachi_tokenizer = None
+EMOTIONS_FOLDER = Path(__file__).resolve().parents[1] / "emotions"
+EMOTION_KEYWORDS = {
+    "joy": (
+        "happy", "happiness", "joy", "joyful", "smile", "laugh", "laughter",
+        "delight", "cheerful", "excited", "嬉しい", "楽し", "幸せ", "笑顔",
+        "喜び", "歓喜", "feliz", "felicidad", "alegría", "alegria", "joie",
+        "heureux", "heureuse", "glücklich", "freude", "felice", "gioia",
+    ),
+    "sadness": (
+        "sad", "sadness", "cry", "crying", "tears", "lonely", "loneliness",
+        "heartbreak", "悲し", "寂し", "涙", "泣", "孤独", "絶望", "triste",
+        "tristeza", "llorar", "lágrima", "soledad", "larmes", "solitude",
+        "pleurer", "traurig", "weinen", "tränen", "einsam",
+        "tristezza", "piangere", "lacrime", "solidão", "chorar",
+    ),
+    "anger": (
+        "anger", "angry", "hate", "hatred", "rage", "furious", "怒り", "怒る",
+        "憎", "恨", "嫌い", "許せない", "rabia", "odio", "ira", "colère",
+        "haine", "wut", "hass", "zorn", "rabbia", "raiva", "ódio",
+    ),
+    "fear": (
+        "fear", "fearful", "afraid", "scared", "worry", "anxiety", "anxious",
+        "怖", "恐", "不安", "怯え", "miedo", "temor", "ansiedad", "peur",
+        "crainte", "anxiété", "angst", "furcht", "ängstlich", "paura",
+        "timore", "ansia", "medo",
+    ),
+    "calm": (
+        "calm", "peace", "peaceful", "quiet", "gentle", "breathe", "serene",
+        "平和", "静か", "穏やか", "安らぎ", "落ち着", "安心", "paz",
+        "tranquilo", "calma", "silencio", "paix", "tranquille", "calme",
+        "frieden", "ruhig", "stille", "pace", "silenzio",
+    ),
+    "romance": (
+        "love", "loved", "loving", "lover", "kiss", "darling", "romance",
+        "恋", "愛", "好き", "恋人", "抱きしめ", "キス", "amor", "amar",
+        "beso", "corazón", "amour", "aimer", "coeur", "liebe", "lieben",
+        "kuss", "herz", "amore", "bacio", "beijo", "coração",
+    ),
+    "nostalgia": (
+        "memory", "memories", "remember", "yesterday", "past", "nostalgia",
+        "思い出", "懐かし", "記憶", "昔", "あの日", "recuerdo", "recordar",
+        "pasado", "ayer", "souvenir", "passé", "hier", "erinnerung",
+        "vergangenheit", "gestern", "ricordo", "passato", "lembrança",
+        "lembrar", "ontem",
+    ),
+}
+EMOTION_VIDEO_EXTENSIONS = {
+    ".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm",
+}
+
+
+def _emotion_keyword_count(text, keyword):
+    if keyword.isascii():
+        pattern = rf"(?<![a-z0-9]){re.escape(keyword)}(?![a-z0-9])"
+        return len(re.findall(pattern, text))
+    return text.count(keyword)
+
+
+def score_lyric_emotions(lyrics):
+    text = unicodedata.normalize("NFKC", lyrics).casefold()
+    return {
+        emotion: sum(
+            min(_emotion_keyword_count(text, keyword), 2)
+            for keyword in keywords
+        )
+        for emotion, keywords in EMOTION_KEYWORDS.items()
+    }
+
+
+def select_emotion_background_video(lyrics, emotions_folder=EMOTIONS_FOLDER):
+    available_videos = {}
+    for emotion in EMOTION_KEYWORDS:
+        emotion_folder = Path(emotions_folder) / emotion
+        if emotion_folder.is_dir():
+            videos = sorted(
+                path
+                for path in emotion_folder.iterdir()
+                if path.is_file()
+                and path.suffix.lower() in EMOTION_VIDEO_EXTENSIONS
+            )
+            if videos:
+                available_videos[emotion] = videos
+
+    if not available_videos:
+        return None
+
+    scores = score_lyric_emotions(lyrics)
+    best_score = max(scores[emotion] for emotion in available_videos)
+    if best_score:
+        candidates = [
+            emotion
+            for emotion in available_videos
+            if scores[emotion] == best_score
+        ]
+        selected_emotion = random.choice(candidates)
+    elif "calm" in available_videos:
+        selected_emotion = "calm"
+    else:
+        selected_emotion = random.choice(list(available_videos))
+
+    return random.choice(available_videos[selected_emotion])
+
+
+def create_emotion_background_clip(source_clip, duration, video_size):
+    source_duration = source_clip.duration
+    if source_duration is None or source_duration <= 0:
+        raise ValueError("Emotion background videos must have a positive duration.")
+    if duration <= 0:
+        raise ValueError("The rendered video must have a positive duration.")
+
+    segment_duration = min(source_duration, duration)
+    start_time = random.uniform(0, source_duration - segment_duration)
+    clip = source_clip.subclipped(start_time, start_time + segment_duration)
+    if segment_duration < duration:
+        clip = clip.with_effects([vfx.Loop(duration=duration)])
+
+    target_width, target_height = video_size
+    resize_scale = max(target_width / clip.w, target_height / clip.h)
+    clip = clip.resized(resize_scale)
+    clip = clip.cropped(
+        width=target_width,
+        height=target_height,
+        x_center=clip.w / 2,
+        y_center=clip.h / 2,
+    )
+    return clip.with_duration(duration)
 
 # Function to split big sentences in latin languages
 def split_text(segments, lang):
@@ -738,6 +876,7 @@ def render_video(
 
     audio = None
     final_video = None
+    background_video_source = None
     temp_audio_filepath = None
     try:
         video_start = time.time()
@@ -753,6 +892,9 @@ def render_video(
             raise EmptyTranscriptionError(
                 'The transcription contains no speech segments to render.'
             )
+        lyrics_for_emotion = transcription_result.get('text') or ' '.join(
+            segment['text'] for segment in segments
+        )
 
         audio = AudioFileClip(inst_filepath)
         audio_duration = audio.duration
@@ -922,8 +1064,7 @@ def render_video(
             translated_subs_generator = lambda txt: TextClip(text=txt, font=font_translated, font_size=font_size_translated, color=("white" if txt == "[pause]" else "#263244"), stroke_width=0, text_align='left', method='label')
             translated_subtitles = SubtitlesClip(translatedSubs, make_textclip=translated_subs_generator).with_position(("center", "top"))
 
-        white_background = ColorClip(video_size, color=(255, 255, 255)).with_duration(audio_duration)
-        clips = [white_background]
+        clips = []
         for index, segment in enumerate(segments):
             position = base_position if index % 2 == 0 else bottom_position
             clips.extend(create_progressive_text_clips(
@@ -953,6 +1094,32 @@ def render_video(
 
         if translated_subtitles is not None:
             clips.append(translated_subtitles)
+
+        background_path = select_emotion_background_video(lyrics_for_emotion)
+        if background_path is None:
+            clips.insert(
+                0,
+                ColorClip(video_size, color=(255, 255, 255)).with_duration(
+                    audio_duration
+                ),
+            )
+        else:
+            background_video_source = VideoFileClip(
+                str(background_path),
+                audio=False,
+            )
+            background_clip = create_emotion_background_clip(
+                background_video_source,
+                audio_duration,
+                video_size,
+            )
+            clips.insert(
+                0,
+                ColorClip(video_size, color=(255, 255, 255))
+                .with_duration(audio_duration)
+                .with_opacity(0.35),
+            )
+            clips.insert(0, background_clip)
 
         final_video = (
             CompositeVideoClip(clips, size=video_size)
@@ -997,8 +1164,12 @@ def render_video(
                 if audio is not None:
                     audio.close()
             finally:
-                if temp_audio_filepath and os.path.exists(temp_audio_filepath):
-                    os.remove(temp_audio_filepath)
+                try:
+                    if background_video_source is not None:
+                        background_video_source.close()
+                finally:
+                    if temp_audio_filepath and os.path.exists(temp_audio_filepath):
+                        os.remove(temp_audio_filepath)
 
 
 @render.route('/api/render', methods=['POST'])
