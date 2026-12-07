@@ -2,6 +2,9 @@ Flask
 Flask-Cors
 audio-separator[gpu]
 whisper-timestamped
+qwen-asr
+nagisa
+transformers>=4.39
 numpy
 torch
 pykakasi
