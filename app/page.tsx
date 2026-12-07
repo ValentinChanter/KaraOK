@@ -8,9 +8,10 @@ const Home = () => {
   const [musicLink, setMusicLink] = useState<string>('');
   const [modelFilename, setModelFilename] = useState<string>('bs_roformer_karaoke_frazer_becruily.ckpt');
   const [message, setMessage] = useState<string>('');
+  const [jobNotice, setJobNotice] = useState<string>('');
   const [processing, setProcessing] = useState<boolean>(false);
   const [alphabet, setAlphabet] = useState<string>('kanjitokana');
-  const [transcriptionPasses, setTranscriptionPasses] = useState<string>('1');
+  const [transcriptionMode, setTranscriptionMode] = useState<string>('qwen');
   const [translation, setTranslation] = useState<string>('null');
   const [currentStep, setCurrentStep] = useState<number>(0);
   const [completedSteps, setCompletedSteps] = useState<number>(0);
@@ -45,6 +46,7 @@ const Home = () => {
     setStageProgress(null);
     setStepElapsedSeconds(0);
     setJobStage('');
+    setJobNotice('');
   }
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -65,11 +67,13 @@ const Home = () => {
     else if (file) separationForm.append('file', file);
     separationForm.append('model_filename', modelFilename);
     separationForm.append('alphabet', alphabet);
-    separationForm.append('transcription_passes', transcriptionPasses);
+    separationForm.append('transcription_mode', transcriptionMode);
     separationForm.append('translation', translation);
 
     try {
       setProcessing(true);
+      setMessage('');
+      setJobNotice('');
       setAudioOutput('');
       setCurrentStep(1);
       setCompletedSteps(0);
@@ -109,6 +113,9 @@ const Home = () => {
         );
         setCurrentStep(Math.min(status.completed_steps + 1, 3));
         setJobStage(status.stage);
+        setJobNotice(
+          typeof status.notice === 'string' ? status.notice : '',
+        );
 
         if (status.status === 'failed') {
           throw new Error(status.error ?? 'Processing failed.');
@@ -175,20 +182,22 @@ const Home = () => {
               </div>
               <div className='mx-4 shadow-md px-8 py-4 rounded-lg flex flex-row justify-between mb-2'>
                 <div className='flex flex-col'>
-                  <label htmlFor="transcriptionPasses" className='text-lg font-semibold'>4. Choose transcription passes</label>
-                  <p>More passes = more transcription time</p>
-                  <p className='text-sm text-gray-500'>Pass 3 is Japanese-only.</p>
+                  <label htmlFor="transcriptionMode" className='text-lg font-semibold'>4. Choose transcription model(s)</label>
+                  <p>Falls back to the next model if the selected model hallucinates</p>
+                  <p className='text-sm text-gray-500'>Kotoba-Whisper is Japanese-only</p>
                 </div>
                 <select
                   className="p-2 rounded-md bg-slate-100 w-1/2"
-                  name="transcription_passes"
-                  id="transcriptionPasses"
-                  value={transcriptionPasses}
-                  onChange={(e) => setTranscriptionPasses(e.target.value)}
+                  name="transcription_mode"
+                  id="transcriptionMode"
+                  value={transcriptionMode}
+                  onChange={(e) => setTranscriptionMode(e.target.value)}
                 >
-                    <option value="1">1 pass (Qwen3-ASR)</option>
-                    <option value="2">2 passes (Qwen + Whisper Large-v3)</option>
-                    <option value="3">3 passes (Qwen + Whisper + Kotoba-Whisper)</option>
+                    <option value="qwen">1 model (Qwen3-ASR)</option>
+                    <option value="whisper">1 model (Whisper Large-v3)</option>
+                    <option value="kotoba">1 model (Kotoba-Whisper v2.0)</option>
+                    <option value="qwen_whisper">2 models (Qwen3-ASR + Whisper Large-v3)</option>
+                    <option value="qwen_whisper_kotoba">3 models (Qwen3-ASR + Whisper + Kotoba-Whisper)</option>
                 </select>
               </div>
               <div className='mx-4 shadow-md px-8 py-4 rounded-lg flex flex-row justify-between mb-2'>
@@ -255,8 +264,10 @@ const Home = () => {
             <div className={`mx-4 mt-6 flex flex-row justify-center rounded-full shadow-lg bg-[#ffdc5e]${audioOutput ? "" : " hidden"}`}>
               <a className='text-white w-full h-full py-4 text-3xl font-bold text-center' href={audioOutput} download>Download</a>
             </div>
-            <div className={`mx-4 mt-6 flex flex-row justify-center${message ? "" : " hidden"}`}>
-              <p className='w-full h-full py-4 text-md text-center'>{message}</p>
+            <div className={`mx-4 mt-6 flex flex-row justify-center${message || jobNotice ? "" : " hidden"}`}>
+              <p className='w-full h-full py-4 text-md text-center' aria-live="polite">
+                {message || jobNotice}
+              </p>
             </div>
         </div>
       </div>

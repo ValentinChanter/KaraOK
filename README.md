@@ -13,11 +13,13 @@
 
 This app allows you to transform any song, even those not available in standard karaoke libraries, into a karaoke-style video featuring instrumental music and synchronized, real-time lyrics.
 
+Even if all songs are supported, it is specifically tailored for Japanese songs.
+
 ## How It Works
 
 The website is made with [Next.js](https://nextjs.org/) for the frontend, [Flask](https://flask.palletsprojects.com/en/3.0.x/) for the backend, and [Tailwind CSS](https://tailwindcss.com/) for styling.
 
-Audio separation uses deep neural networks with [audio-separator](https://pypi.org/project/audio-separator/). Transcription defaults to [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR); optional second and third passes compare it with [whisper-timestamped](https://github.com/linto-ai/whisper-timestamped) and [Kotoba-Whisper v2.0](https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0). Japanese output uses [nagisa](https://github.com/taishi-i/nagisa) for word segmentation.
+Audio separation uses deep neural networks with [audio-separator](https://pypi.org/project/audio-separator/). Transcription can use [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR), [whisper-timestamped](https://github.com/linto-ai/whisper-timestamped), or Japanese-only [Kotoba-Whisper v2.0](https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0). Japanese output uses [nagisa](https://github.com/taishi-i/nagisa) for word segmentation.
 
 The Qwen, Nagisa, and Transformers dependencies are included in `requirements.txt`. The ASR models are downloaded on first use and require substantial disk space and memory; all processing remains local.
 

@@ -25,14 +25,7 @@ def _repetition_tokens(text, language):
         if any(character.isalnum() for character in token)
     ]
 
-def is_plausible_transcription(text, language):
-    if not text or not text.strip():
-        return False
-
-    tokens = _repetition_tokens(text, language)
-    if not tokens:
-        return False
-
+def _repeated_phrase_width(tokens):
     for width in range(1, min(6, len(tokens) // 5) + 1):
         for start in range(len(tokens) - width * 4):
             phrase = tokens[start:start + width]
@@ -41,18 +34,44 @@ def is_plausible_transcription(text, language):
                 == phrase
                 for offset in range(1, 5)
             ):
-                return False
-    return True
+                return width
+    return None
+
+
+def _transcription_rejection_reason(text, language):
+    if not text or not text.strip():
+        return 'empty output'
+
+    tokens = _repetition_tokens(text, language)
+    if not tokens:
+        return 'no speech tokens'
+
+    repeated_width = _repeated_phrase_width(tokens)
+    if repeated_width is not None:
+        return (
+            f'repeats a {repeated_width}-token sequence at least five times'
+        )
+    return None
+
+
+def is_plausible_transcription(text, language):
+    return _transcription_rejection_reason(text, language) is None
 
 def _choose_transcription(candidates):
+    rejections = []
     for candidate in candidates:
-        if is_plausible_transcription(
+        reason = _transcription_rejection_reason(
             candidate['text'],
             candidate.get('language'),
-        ):
+        )
+        if reason is None:
             return candidate
+        rejections.append(
+            f"{candidate.get('provider', 'unknown')}: {reason}"
+        )
 
+    details = '; '.join(rejections) or 'no candidates were produced'
     raise ValueError(
-        'All transcription passes returned empty or excessively repeated '
-        'text. Try a different audio-separation model or transcription pass.'
+        f'No plausible transcription was returned ({details}). '
+        'Try a different transcription model or audio-separation model.'
     )

@@ -44,6 +44,17 @@ def _transcribe_with_qwen(vocals_filepath, progress_callback=None):
         max_new_tokens=4096,
     )
     try:
+        generation_config = getattr(
+            getattr(getattr(model, 'model', None), 'thinker', None),
+            'generation_config',
+            None,
+        )
+        if (
+            generation_config is not None
+            and generation_config.do_sample is False
+        ):
+            generation_config.temperature = 1.0
+
         result = model.transcribe(
             audio=vocals_filepath,
             language=None,
@@ -87,7 +98,7 @@ def _transcribe_with_kotoba(vocals_filepath, progress_callback=None):
         from transformers import pipeline
     except ImportError as error:
         raise RuntimeError(
-            'The Kotoba third pass requires transformers. Install the project '
+            'Kotoba-Whisper requires transformers. Install the project '
             'requirements before processing.'
         ) from error
 

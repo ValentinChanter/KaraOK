@@ -15,6 +15,10 @@ from api.separate import (
     upload_folder,
 )
 from api.transcribe import transcribe_file
+from api.transcribe.config import (
+    TRANSCRIPTION_MODE_PROVIDERS,
+    resolve_transcription_mode,
+)
 
 jobs = Blueprint('jobs', __name__)
 CORS(jobs)
@@ -98,6 +102,9 @@ def _run_job(job_id, source, options):
             stage_progress=None,
         )
 
+    def report_transcription_notice(notice):
+        _update_job(job_id, notice=notice)
+
     try:
         if source['type'] == 'youtube':
             _update_job(
@@ -135,7 +142,9 @@ def _run_job(job_id, source, options):
             separation['vocals_filename'],
             progress_callback=report_progress,
             passes=options['transcription_passes'],
+            mode=options.get('transcription_mode'),
             stage_callback=report_transcription_stage,
+            notice_callback=report_transcription_notice,
         )
 
         _update_job(
@@ -180,21 +189,24 @@ def create_job():
     alphabet = request.form.get('alphabet')
     translation = request.form.get('translation')
     raw_transcription_passes = request.form.get('transcription_passes', '1')
+    raw_transcription_mode = request.form.get('transcription_mode')
     uploaded_file = request.files.get('file')
     music_link = request.form.get('musicLink')
 
     if not all((model_filename, alphabet, translation)):
         return jsonify({'error': 'Required processing options are missing'}), 400
     try:
-        transcription_passes = int(raw_transcription_passes)
-    except (TypeError, ValueError):
+        transcription_mode = resolve_transcription_mode(
+            raw_transcription_mode,
+            raw_transcription_passes,
+        )
+    except ValueError as error:
         return jsonify({
-            'error': 'Transcription passes must be 1, 2, or 3'
+            'error': str(error),
         }), 400
-    if transcription_passes not in (1, 2, 3):
-        return jsonify({
-            'error': 'Transcription passes must be 1, 2, or 3'
-        }), 400
+    transcription_passes = len(
+        TRANSCRIPTION_MODE_PROVIDERS[transcription_mode]
+    )
 
     job_id = str(uuid.uuid4())
     upload_filename = uploaded_file.filename if uploaded_file is not None else ''
@@ -215,6 +227,7 @@ def create_job():
             'stage': 'Queued',
             'completed_steps': 0,
             'stage_progress': None,
+            'notice': '',
             'step_started_at': now,
             'updated_at': now,
         }
@@ -238,6 +251,7 @@ def create_job():
         'alphabet': alphabet,
         'translation': translation,
         'transcription_passes': transcription_passes,
+        'transcription_mode': transcription_mode,
     }
     worker = threading.Thread(
         target=_run_job,

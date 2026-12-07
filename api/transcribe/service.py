@@ -7,13 +7,18 @@ from moviepy import AudioFileClip
 from api.model_runtime import MODEL_INFERENCE_LOCK
 
 from .alignment import _align_transcription
-from .config import tmp_folder
+from .config import (
+    TRANSCRIPTION_MODE_PROVIDERS,
+    _language_from_transcript,
+    resolve_transcription_mode,
+    tmp_folder,
+)
 from .providers import (
     _transcribe_with_kotoba,
     _transcribe_with_qwen,
     _transcribe_with_whisper,
 )
-from .selection import _choose_transcription
+from .selection import _choose_transcription, _transcription_rejection_reason
 
 
 def transcribe_file(
@@ -22,25 +27,59 @@ def transcribe_file(
     progress_callback: Callable[[int], None] | None = None,
     *,
     passes=1,
+    mode=None,
     stage_callback: Callable[[str], None] | None = None,
+    notice_callback: Callable[[str], None] | None = None,
 ):
-    if passes not in (1, 2, 3):
-        raise ValueError('Transcription passes must be 1, 2, or 3.')
+    mode = resolve_transcription_mode(mode, passes)
+    provider_names = TRANSCRIPTION_MODE_PROVIDERS[mode]
+    passes = len(provider_names)
 
     vocals_filepath = os.path.join(tmp_folder, vocals_filename)
     transc_start = time.time()
     candidates = []
-    providers = [('qwen', _transcribe_with_qwen)]
-    if passes >= 2:
-        providers.append(('whisper', _transcribe_with_whisper))
-    if passes >= 3:
-        providers.append(('kotoba', _transcribe_with_kotoba))
+    available_providers = {
+        'qwen': _transcribe_with_qwen,
+        'whisper': _transcribe_with_whisper,
+        'kotoba': _transcribe_with_kotoba,
+    }
+    providers = [
+        (provider_name, available_providers[provider_name])
+        for provider_name in provider_names
+    ]
 
     with MODEL_INFERENCE_LOCK:
         for index, (provider_name, provider) in enumerate(
             providers,
             start=1,
         ):
+            plausible_candidates = [
+                candidate
+                for candidate in candidates
+                if _transcription_rejection_reason(
+                    candidate.get('text', ''),
+                    candidate.get('language'),
+                ) is None
+            ]
+            if (
+                provider_name == 'kotoba'
+                and plausible_candidates
+                and not any(
+                    candidate.get('language') == 'ja'
+                    for candidate in plausible_candidates
+                )
+            ):
+                if notice_callback is not None:
+                    notice_callback(
+                        'Skipping Japanese-only Kotoba-Whisper because the '
+                        'previous usable transcript is not Japanese.'
+                    )
+                progress_start = round((index - 1) * 70 / len(providers))
+                progress_width = round(70 / len(providers))
+                if progress_callback is not None:
+                    progress_callback(min(70, progress_start + progress_width))
+                continue
+
             progress_start = round((index - 1) * 70 / len(providers))
             progress_width = round(70 / len(providers))
 
@@ -60,18 +99,36 @@ def transcribe_file(
                     f'pass {index}/{passes})'
                 )
             candidate = provider(vocals_filepath, provider_progress)
-            if (
-                provider_name == 'qwen'
-                and passes == 3
-                and candidate.get('language') != 'ja'
-            ):
-                raise ValueError(
-                    'The Kotoba third pass supports Japanese audio only.'
-                )
+            candidate['language'] = _language_from_transcript(
+                candidate.get('language'),
+                candidate.get('text', ''),
+            )
             candidates.append(candidate)
             provider_progress(100)
+            rejection_reason = _transcription_rejection_reason(
+                candidate.get('text', ''),
+                candidate.get('language'),
+            )
+            if rejection_reason is not None and notice_callback is not None:
+                next_provider = (
+                    providers[index][0]
+                    if index < len(providers)
+                    else None
+                )
+                if next_provider is None:
+                    notice_callback(
+                        f'{provider_name.title()} returned {rejection_reason}; '
+                        'no selected models remain.'
+                    )
+                else:
+                    notice_callback(
+                        f'{provider_name.title()} returned {rejection_reason}; '
+                        f'trying {next_provider.title()} next.'
+                    )
 
         selected = _choose_transcription(candidates)
+        if notice_callback is not None:
+            notice_callback('')
         if stage_callback is not None:
             stage_callback('Aligning selected transcription')
         if progress_callback is not None:
@@ -85,6 +142,7 @@ def transcribe_file(
             )
 
     transcription_result['transcription_passes'] = passes
+    transcription_result['transcription_mode'] = mode
     transcription_filename = f"{base_filename}.json"
     transcription_path = os.path.join(tmp_folder, transcription_filename)
     with open(transcription_path, "w", encoding='utf-8') as f:
