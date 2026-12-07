@@ -70,9 +70,17 @@ def download_audio_from_link(music_link, suffix=""):
         raise ValueError('Error in music link or file in the request')
 
     title = get_youtube_video_title(music_link)
-    safe_title = re.sub(r'[<>:"/\\|?*#\x00-\x1f]', '_', title or 'audio').strip(' .')
+    safe_title = secure_filename(title or '')
     if not safe_title:
-        safe_title = 'audio'
+        video_id = re.search(
+            r'(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})',
+            music_link,
+        )
+        safe_title = (
+            f'youtube-{video_id.group(1)}'
+            if video_id
+            else 'youtube-audio'
+        )
     filename = f"{safe_title}{suffix}.mp3"
     filepathname = os.path.join(upload_folder, os.path.splitext(filename)[0])
 
